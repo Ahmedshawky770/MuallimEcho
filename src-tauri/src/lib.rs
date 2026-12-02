@@ -1,0 +1,50 @@
+pub mod analyzer;
+pub mod commands;
+pub mod downloader;
+pub mod error;
+pub mod player;
+pub mod quran_data;
+pub mod state;
+pub mod storage;
+pub mod timeline;
+
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_log::Builder::default()
+                .level(log::LevelFilter::Info)
+                .build(),
+        )
+        .setup(|app| {
+            let _ = storage::ensure_dirs();
+            let state = state::AppState::new(app.handle().clone());
+            app.manage(state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_surahs,
+            commands::get_ayah_text,
+            commands::get_settings,
+            commands::set_settings,
+            commands::play_range,
+            commands::pause,
+            commands::resume,
+            commands::stop,
+            commands::get_progress,
+            commands::save_progress,
+            commands::get_bookmarks,
+            commands::add_bookmark,
+            commands::download_surah,
+            commands::download_all,
+            commands::delete_audio,
+            commands::storage_size,
+            commands::analyze_surah,
+            commands::calibrate_trim,
+            commands::get_trim,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while building tauri application");
+}

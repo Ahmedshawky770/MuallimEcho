@@ -1,0 +1,10 @@
+prefix=/usr
+exec_prefix=${prefix}
+libdir=/usr/lib/x86_64-linux-gnu
+includedir=/usr/include
+
+Name: alsa
+Description: Advanced Linux Sound Architecture
+Version: 1.2.8
+Libs: -L${libdir} -lasound
+Cflags: -I${includedir}

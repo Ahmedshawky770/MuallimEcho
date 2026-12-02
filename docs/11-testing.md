@@ -1,0 +1,81 @@
+# 11 — Testing
+
+Two layers: **Rust unit/integration tests** (`#[cfg(test)]`) colocated with the
+modules, and **frontend unit tests** with [vitest](https://vitest.dev).
+
+```bash
+# Rust
+cd src-tauri
+LIBRARY_PATH=/tmp/kilo/lib cargo test   # LIBRARY_PATH only needed on this host (ALSA)
+
+# Frontend
+npm test
+```
+
+## Rust inventory (14 tests, verified)
+
+### `timeline.rs` — 7 tests (the timing math)
+
+| Test | Verifies |
+|------|----------|
+| `silence_default` | `silence(2.0) = 0.5·2 + 2 = 3.0` |
+| `cycle_total` | `cycle = silence(2.0) + 2.0 = 5.0` |
+| `percent_mode_floor` | percent mode with floor: `d=2→3`, `d=10→13` (multiplier 1.0) |
+| `multiplier` | `multiplier=1.5`: `silence(2.0)=5.0` |
+| `build_cycles_repeat` | `repeat_ayah=2` → 2 cycles, `repeat_index` 0/1, cycle=8.0 |
+| `total_ten_ayahs` | 10×2.5 s ayahs → total 57.5 s |
+| `sequence` | `ayah_sequence` normalizes reversed ranges |
+
+### `analyzer.rs` — 3 tests
+
+| Test | Verifies |
+|------|----------|
+| `detect_trim_synthetic` | synthetic 0.5-amplitude burst → start ≤ 20, end ≥ 80, total = 100 |
+| `cache_roundtrip` | `TrimCache` save→load preserves entries |
+| `resolve_trim_override_wins` | manual override is returned before any audio analysis |
+
+### `downloader.rs` — 2 tests
+
+| Test | Verifies |
+|------|----------|
+| `url_pattern` | `url(2,255)=.../002255.mp3`, `url(1,1)=.../001001.mp3` |
+| `audio_path_format` | `audio_path(1,1)` ends with `001/001.mp3` |
+
+### `storage.rs` — 2 tests
+
+| Test | Verifies |
+|------|----------|
+| `settings_roundtrip` | `Settings` save→load equality (temp dir) |
+| `load_json_corrupt_is_backed_up` | corrupt JSON yields defaults **and** a `.corrupt` backup |
+
+## Frontend inventory (vitest, 7 tests)
+
+| File | Verifies |
+|------|----------|
+| `format.test.ts` | `clamp`, `parseNumberDraft` (empty/invalid → fallback), `formatBytes` |
+| `i18n.test.ts` | ar/en key parity, translation lookup, no empty strings |
+
+## Coverage map
+
+```mermaid
+flowchart LR
+    T[Modules] --> P[player.rs<br/>no unit tests]
+    T --> C[commands.rs<br/>no unit tests]
+    T --> TL[timeline.rs<br/>7 tests ✅]
+    T --> A[analyzer.rs<br/>3 tests ✅]
+    T --> D[downloader.rs<br/>2 tests ✅]
+    T --> S[storage.rs<br/>2 tests ✅]
+    T --> Q[quran_data.rs<br/>no unit tests]
+    T --> ST[state.rs<br/>no unit tests]
+    T --> FE[Frontend<br/>format + i18n ✅]
+```
+
+## What is *not* tested
+
+- `player.rs` (audio thread / `CycleSource`) — requires a real audio device.
+- `commands.rs` — thin wrappers over tested logic; would need a Tauri harness.
+- `quran_data.rs` — data loading (validated indirectly at runtime).
+- End-to-end / DOM-component tests — only pure-logic frontend tests exist.
+
+The **timing math** and the **trim/calibration + data-safety** paths — the most
+correctness-sensitive parts — are the most thoroughly tested.

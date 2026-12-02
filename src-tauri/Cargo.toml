@@ -1,0 +1,35 @@
+[package]
+name = "muallim-echo"
+version = "0.1.0"
+description = "Muallim Echo - Quran memorization desktop app"
+authors = ["Ahmed Shawky"]
+license = "MIT"
+repository = ""
+edition = "2024"
+rust-version = "1.90"
+
+[lib]
+name = "muallim_echo_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "fs"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
+rodio = "0.23"
+symphonia = { version = "0.6", features = ["mp3", "pcm"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-log = "2"
+dirs = "6"
+sha2 = "0.11"
+hex = "0.4"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

@@ -20,6 +20,9 @@ pub struct Reciter {
     pub id: String,
     pub name: String,
     pub builtin: bool,
+    /// True for the built-in everyayah presets (not user-imported, not deletable).
+    #[serde(default)]
+    pub preset: bool,
     /// everyayah source folder for per-ayah downloads (None for local imports).
     #[serde(default)]
     pub folder: Option<String>,
@@ -88,9 +91,15 @@ pub fn default_reciters() -> Vec<Reciter> {
             id: (*id).to_string(),
             name: (*name).to_string(),
             builtin: *id == BUILTIN_ID,
+            preset: true,
             folder: Some((*folder).to_string()),
         })
         .collect()
+}
+
+/// True when `reciter_id` is one of the built-in everyayah presets.
+pub fn is_preset(reciter_id: &str) -> bool {
+    PRESETS.iter().any(|(id, _, _)| *id == reciter_id)
 }
 
 /// All reciters: the built-in presets plus any saved local imports (deduped).
@@ -105,11 +114,19 @@ pub fn all_reciters() -> Vec<Reciter> {
 }
 
 /// everyayah source folder for a reciter (empty when it has no remote source).
+///
+/// Presets are resolved from the static table without touching disk, so per-ayah
+/// URL building does not re-parse `reciters.json` for every ayah.
 pub fn folder_for(reciter_id: &str) -> String {
     if reciter_id.is_empty() || reciter_id == BUILTIN_ID {
         return BUILTIN_FOLDER.to_string();
     }
-    for r in all_reciters() {
+    for (id, _, folder) in PRESETS {
+        if *id == reciter_id {
+            return (*folder).to_string();
+        }
+    }
+    for r in load() {
         if r.id == reciter_id {
             return r.folder.clone().unwrap_or_default();
         }
@@ -336,13 +353,24 @@ fn copy_full(src: &Path, dest_dir: &Path, surah: u16) -> AppResult<()> {
     let dest = dir.join("full.mp3");
     std::fs::copy(src, &dest)?;
 
-    // Pick up a sibling timing JSON (e.g. `001.json` next to `001.mp3`).
+    // Pick up a sibling timing JSON (e.g. `001.json` next to `001.mp3`). Use the
+    // same flexible parser as `import_timing_file` so `segments`/array shapes and
+    // a missing `surah` (derived from the file name) are handled consistently.
     let json = src.with_extension("json");
     if json.exists()
         && let Ok(s) = std::fs::read_to_string(&json)
-        && let Ok(t) = serde_json::from_str::<Timing>(&s)
+        && let Some(mut t) = parse_timing_json(&s)
     {
-        storage::save_json(&dir.join("timing.json"), &t)?;
+        if t.surah == 0 {
+            t.surah = surah;
+        }
+        if valid_surah(t.surah) {
+            t.ayahs.retain(|a| valid_ayah(t.surah, a.ayah));
+            t.ayahs.sort_by_key(|a| a.ayah);
+            if !t.ayahs.is_empty() {
+                storage::save_json(&dir.join("timing.json"), &t)?;
+            }
+        }
     }
     Ok(())
 }
@@ -366,6 +394,9 @@ fn import_file(src: &Path, dest: &Path) -> AppResult<bool> {
 }
 
 fn make_id(name: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
     let slug: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '-' })
@@ -376,32 +407,83 @@ fn make_id(name: &str) -> String {
         .join("-");
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() % 1_000_000)
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
+    // A process-wide counter guarantees uniqueness even for ids created in the
+    // same nanosecond (the previous `nanos % 1_000_000` collided frequently).
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let base = if slug.is_empty() {
         "reciter".to_string()
     } else {
         slug
     };
-    format!("{base}-{nanos:06}")
+    format!("{base}-{nanos:x}{seq:x}")
 }
 
+/// A reciter id must be a single safe path component (no separators, no `..`).
+/// The builtin id is allowed here (it is a valid import target); deletion of the
+/// builtin/presets is blocked separately in [`delete_reciter`].
+fn valid_reciter_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains("..")
+        && !id.contains('/')
+        && !id.contains('\\')
+        && id
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Safety bounds for a recursive import so picking a huge directory (e.g. `/`)
+/// cannot exhaust the disk or hang the app.
+const MAX_IMPORT_FILES: u32 = 50_000;
+const MAX_IMPORT_BYTES: u64 = 32 * 1024 * 1024 * 1024; // 32 GiB
+const MAX_IMPORT_DEPTH: usize = 64;
+
 /// Recursively import every recognised audio file under `root` into `dest`.
+///
+/// Symlinks are not followed, and the walk stops once the file-count, total-byte
+/// or depth bound is reached.
 fn import_tree(root: &Path, dest: &Path) -> AppResult<(u32, u32)> {
     let mut imported = 0;
     let mut skipped = 0;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut total_bytes = 0u64;
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > MAX_IMPORT_DEPTH {
+            continue;
+        }
         let rd = match std::fs::read_dir(&dir) {
             Ok(r) => r,
             Err(_) => continue,
         };
         for e in rd.flatten() {
             let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if import_file(&p, dest)? {
+            let ft = match e.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            if ft.is_symlink() {
+                skipped += 1;
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push((p, depth + 1));
+                continue;
+            }
+            if !ft.is_file() {
+                skipped += 1;
+                continue;
+            }
+            if imported >= MAX_IMPORT_FILES {
+                return Ok((imported, skipped));
+            }
+            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+            if total_bytes.saturating_add(size) > MAX_IMPORT_BYTES {
+                return Ok((imported, skipped));
+            }
+            if import_file(&p, dest)? {
                 imported += 1;
+                total_bytes = total_bytes.saturating_add(size);
             } else {
                 skipped += 1;
             }
@@ -434,6 +516,7 @@ pub fn import_reciter(name: String, folder: &str) -> AppResult<ImportResult> {
         id: id.clone(),
         name,
         builtin: false,
+        preset: false,
         folder: None,
     });
     save(&list)?;
@@ -449,6 +532,11 @@ pub fn import_reciter(name: String, folder: &str) -> AppResult<ImportResult> {
 /// Import files and/or folders (named `SSSSSAAAA.mp3` or `NNN.mp3`) into an
 /// existing reciter.
 pub fn import_paths(reciter_id: &str, paths: &[String]) -> AppResult<ImportResult> {
+    if !valid_reciter_id(reciter_id) {
+        return Err(AppError::Invalid(format!(
+            "invalid reciter id: {reciter_id}"
+        )));
+    }
     let dest = audio_dir(reciter_id);
     let mut imported = 0;
     let mut skipped = 0;
@@ -482,10 +570,16 @@ pub fn surah_ready(reciter_id: &str, surah: u16) -> bool {
     count > 0 && (1..=count).all(|a| is_downloaded(reciter_id, surah, a))
 }
 
-/// Remove an imported reciter and its audio. The builtin reciter is kept.
+/// Remove an imported reciter and its audio. The builtin reciter and the
+/// read-only everyayah presets are kept (presets have no user data to delete).
 pub fn delete_reciter(reciter_id: &str) -> AppResult<()> {
-    if reciter_id.is_empty() || reciter_id == BUILTIN_ID {
+    if reciter_id.is_empty() || reciter_id == BUILTIN_ID || is_preset(reciter_id) {
         return Ok(());
+    }
+    if !valid_reciter_id(reciter_id) {
+        return Err(AppError::Invalid(format!(
+            "invalid reciter id: {reciter_id}"
+        )));
     }
     let dir = audio_dir(reciter_id);
     if dir.exists() {

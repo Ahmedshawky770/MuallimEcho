@@ -11,8 +11,6 @@ pub enum AppError {
     Http(#[from] reqwest::Error),
     #[error("audio error: {0}")]
     Audio(String),
-    #[error("database error: {0}")]
-    Db(String),
     #[error("not found: {0}")]
     NotFound(String),
     #[error("invalid input: {0}")]

@@ -82,7 +82,6 @@ pub enum Cmd {
     Pause,
     Resume,
     Stop,
-    SetVolume(f32),
     Shutdown,
 }
 
@@ -130,6 +129,9 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
     let mut was_empty = true;
     let mut last_change = Instant::now();
     let mut current_gen = 0u64;
+    // Tracks how long the queue has been continuously empty, so a transient
+    // `empty()` flicker between sources cannot be mistaken for end-of-pass.
+    let mut empty_since: Option<Instant> = None;
 
     loop {
         let msg = match rx.recv_timeout(Duration::from_millis(50)) {
@@ -137,7 +139,8 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
             Err(RecvTimeoutError::Timeout) => {
                 // fall through to post-processing (completion / guard)
                 run_post(&player, &app, &stopped, &mut playing, &mut pass_count, passes,
-                    &prepared, &mut next_append, all_prepared, &mut was_empty, &mut last_change);
+                    &prepared, &mut next_append, all_prepared, &mut was_empty, &mut last_change,
+                    &mut empty_since);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
@@ -167,6 +170,7 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
                     current_gen = generation;
                     was_empty = player.empty();
                     last_change = Instant::now();
+                    empty_since = None;
                 }
                 Cmd::PrepDone { generation } => {
                     if playing && generation == current_gen {
@@ -182,8 +186,8 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
                     playing = false;
                     prepared.clear();
                     next_append = 0;
+                    empty_since = None;
                 }
-                Cmd::SetVolume(v) => player.set_volume(v),
                 Cmd::Shutdown => {
                     stopped.store(true, Ordering::SeqCst);
                     player.stop();
@@ -205,7 +209,8 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
         }
 
         run_post(&player, &app, &stopped, &mut playing, &mut pass_count, passes,
-            &prepared, &mut next_append, all_prepared, &mut was_empty, &mut last_change);
+            &prepared, &mut next_append, all_prepared, &mut was_empty, &mut last_change,
+            &mut empty_since);
     }
 }
 
@@ -223,6 +228,7 @@ fn run_post(
     all_prepared: bool,
     was_empty: &mut bool,
     last_change: &mut Instant,
+    empty_since: &mut Option<Instant>,
 ) {
     if !*playing {
         return;
@@ -252,23 +258,35 @@ fn run_post(
     }
 
     if all_prepared && *next_append == prepared.len() && empty {
-        *pass_count += 1;
-        *last_change = Instant::now();
-        if let Some(n) = passes
-            && *pass_count >= n
-        {
-            *playing = false;
-            let _ = app.emit("playback_finished", ());
-            return;
+        // Require the queue to stay empty for a short window before counting a
+        // pass, so a momentary `empty()` between two sources is not a false pass.
+        let now = Instant::now();
+        match *empty_since {
+            Some(since) if now.duration_since(since) >= Duration::from_millis(150) => {
+                *empty_since = None;
+                *pass_count += 1;
+                *last_change = now;
+                if let Some(n) = passes
+                    && *pass_count >= n
+                {
+                    *playing = false;
+                    let _ = app.emit("playback_finished", ());
+                    return;
+                }
+                // Start the next pass: everything is already prepared, so this is fast.
+                *next_append = 0;
+                while *next_append < prepared.len() {
+                    append_prepared(player, app, &prepared[*next_append]);
+                    *next_append += 1;
+                }
+                player.play();
+                return;
+            }
+            Some(_) => { /* still within the stability window; wait */ }
+            None => *empty_since = Some(now),
         }
-        // Start the next pass: everything is already prepared, so this is fast.
-        *next_append = 0;
-        while *next_append < prepared.len() {
-            append_prepared(player, app, &prepared[*next_append]);
-            *next_append += 1;
-        }
-        player.play();
-        return;
+    } else {
+        *empty_since = None;
     }
 
     // Wall-clock guard: if nothing changed for 2 minutes the audio device has

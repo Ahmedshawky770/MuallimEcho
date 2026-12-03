@@ -101,11 +101,24 @@ pub fn load_json<T: for<'de> Deserialize<'de> + Default>(path: &PathBuf) -> T {
 }
 
 pub fn save_json<T: Serialize + ?Sized>(path: &PathBuf, v: &T) -> AppResult<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let s = serde_json::to_string_pretty(v)?;
-    fs::write(path, s)?;
+    // Write to a unique temp file then atomically rename, so a crash or a
+    // concurrent writer can never leave a half-written (corrupt) JSON file.
+    let tmp = path.with_extension(format!(
+        "tmp{:x}",
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&tmp, s)?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 

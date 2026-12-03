@@ -1,24 +1,22 @@
 # 03 — Timeline & Timing (`timeline.rs`)
 
 `timeline.rs` is **pure** — no I/O, no audio — which makes the timing math fully
-unit-testable. It converts per-ayah speech durations + user settings into a flat
-list of `Cycle`s that the player executes.
+unit-testable. It exposes the settings type, the silence-gap formula, and the
+inclusive ayah-range helper. The player does **not** build a separate plan: it
+receives one `PreparedAyah` descriptor per ayah (speech start/duration + silence)
+and chains them, so the device clock governs both speech and gap (no drift).
 
 ## Types
 
 ```rust
 pub struct Settings {
-    pub extra_seconds: f64,          // default 2.0
+    pub extra_seconds: f64,          // default 0.0
     pub extra_mode_percent: bool,    // default false
     pub extra_percent: f64,          // default 0.3
     pub extra_min_floor: f64,        // default 1.0
-    pub repeat_ayah: u32,            // default 1
-    pub silent_gap_multiplier: f64,  // default 0.5
+    pub silent_gap_multiplier: f64,  // default 1.0
     pub play_basmala: bool,          // default true
 }
-
-pub struct AyahDuration { surah: u16, ayah: u16, d_seconds: f64 }
-pub struct Cycle { surah, ayah, listen_duration: f64, silence_duration: f64, repeat_index: u32 }
 ```
 
 ## The formulas (exact)
@@ -37,41 +35,16 @@ silence = silent_gap_multiplier * D + extra
 cycle = listen_duration + silence_duration = D + silence
 ```
 
-**Total scheduled time** = Σ cycle durations over all cycles.
-
-> ⚠️ **Correctness note.** The project README says *"Total per cycle = 2D +
-> EXTRA"*. That is only true when `silent_gap_multiplier == 1.0`. With the
-> **actual default of `0.5`**, the real default is:
->
-> `cycle = D + (0.5·D + extra) = 1.5·D + extra`
->
-> This documentation follows the code.
-
-## `build_cycles`
-
-```mermaid
-flowchart TD
-    A[build_cycles durations, settings] --> B["repeat = max(repeat_ayah,1)"]
-    B --> C{"for each AyahDuration"}
-    C --> D{"for r in 0..repeat"}
-    D --> E["push Cycle{ listen=D, silence=silence_duration(D), repeat_index=r }"]
-    E --> D
-    D --> C
-    C --> F([Vec<Cycle>])
-```
-
-So `repeat_ayah = N` produces **N cycles per ayah**, each with the same durations
-but an incrementing `repeat_index` (0-based).
+> **Defaults.** With the actual defaults (`multiplier = 1.0`, `extra = 0`) the
+> cycle is `D + 1.0·D + 0 = 2·D`. The README and this document follow the code.
 
 ## Worked examples (from the unit tests)
 
-Using defaults (`multiplier=0.5`, `extra=2.0`):
+Using `multiplier=0.5`, `extra=2.0`:
 
 | D (s) | silence = 0.5·D + 2 | cycle = D + silence |
 |-------|--------------------|---------------------|
 | 2.0 | 3.0 | 5.0 |
-| 2.5 | 3.25 | 5.75 |
-| 4.0 | 4.0 | 8.0 |
 
 Percent mode (`extra_mode_percent=true`, `percent=0.3`, `floor=1.0`,
 `multiplier=1.0`):
@@ -80,8 +53,6 @@ Percent mode (`extra_mode_percent=true`, `percent=0.3`, `floor=1.0`,
 |---|-------------------------|--------------------------|
 | 2 | 1.0 (0.6 floored) | 3.0 |
 | 10 | 3.0 | 13.0 |
-
-Ten 2.5 s ayahs at defaults → `10 × 5.75 = 57.5 s`.
 
 ## `ayah_sequence`
 
@@ -94,10 +65,10 @@ Returns the inclusive range, **normalized** so order doesn't matter:
 
 ## Where the plan is consumed
 
-`commands::play_range` builds `durations` (from analyzer output) and `settings`,
-then calls `build_cycles`. The resulting `Vec<Cycle>` plus the parallel
-`audio_paths` slice are shipped to the player inside `Cmd::PlayPlan`. The player
-never recomputes timing — it just plays what the plan says.
+`commands::play_range` builds the ayah sequence (plus optional basmala), resolves
+a trim per ayah (download + analysis), and streams a `PreparedAyah` per ayah to
+the player over the engine channel. The player never recomputes timing — it just
+plays each descriptor (trimmed speech + `Zero` silence).
 
 ## Design rationale
 

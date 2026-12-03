@@ -9,7 +9,7 @@ and no state library — just React hooks.
 | File | Role |
 |------|------|
 | `main.tsx` | Mounts `<App/>` in `StrictMode` |
-| `App.tsx` | All UI + state + IPC wiring (~196 lines) |
+| `App.tsx` | All UI + state + IPC wiring (~640 lines) |
 | `App.css` | RTL-first styling, `@font-face`, light/dark tokens |
 | `index.css` | Global reset / design tokens (from the Vite template) |
 | `i18n.ts` | Arabic/English string table + `t(lang,key)` |
@@ -22,7 +22,7 @@ flowchart LR
         Surahs["surahs: Surah[]"]
         Sel["surah, from, to"]
         Settings["settings: Settings|null"]
-        Phase["phase: idle|playing|listen|repeat|finished"]
+        Phase["phase: idle|preparing|listen|repeat|finished"]
         Current["current: {surah,ayah}|null"]
         Text["text, showText"]
         Lang["lang: ar|en"]
@@ -36,7 +36,8 @@ flowchart LR
 1. **Direction/lang** — sets `document.documentElement.lang` and `dir`
    (`rtl` for `ar`, else `ltr`).
 2. **Initial load** — `invoke("get_surahs")` and `invoke("get_settings")`.
-3. **Event listeners** (re-subscribed when `showText` changes):
+3. **Event listeners** (registered **once**; latest `showText`/`lang` read via
+   refs so toggling them does not re-subscribe):
    - `ayah_start` → set `current`, `phase="listen"`, fetch ayah text.
    - `silence_start` → `phase="repeat"`, fetch ayah text.
    - `playback_finished` → `phase="finished"`.
@@ -65,8 +66,9 @@ When `calib === true`, `App` returns an **entirely different** JSX tree: surah/
 ayah inputs, `speech_start_ms` / `speech_end_ms` fields, the measured
 `duration_ms`, and a **Save** button that calls `calibrate_trim`.
 
-> Note: `calibrate_trim` writes `cache/trim_overrides.json`, but **no code reads
-> that file back**, so calibration currently has no effect on playback. See
+> Note: `calibrate_trim` writes `cache/trim_overrides.json`, which **is** read
+> back by `analyzer::resolve_trim` (overrides take precedence over analysis), so
+> calibration affects playback timing. See
 > [12-known-gaps.md](12-known-gaps.md).
 
 ## Styling & RTL

@@ -2267,13 +2267,11 @@ name = "muallim-echo"
 version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
- "hex",
  "log",
  "reqwest",
  "rodio",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "symphonia 0.6.1",
  "tauri",
  "tauri-build",

@@ -43,7 +43,7 @@ fn load_quran_text(app: &AppHandle) -> Option<QuranText> {
 }
 
 pub fn get_player(state: &AppState) -> PlayerHandle {
-    let mut guard = state.player.lock().unwrap();
+    let mut guard = state.player.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         let h = crate::player::spawn_player(state.app_handle.clone());
         *guard = Some(h.clone());

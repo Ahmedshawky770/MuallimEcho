@@ -1,6 +1,7 @@
 use crate::error::AppError;
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter};
 
 #[derive(Debug, Clone, Serialize)]
@@ -12,16 +13,17 @@ pub struct DownloadProgress {
     pub bytes: u64,
 }
 
-/// Remote per-ayah URL for a reciter, or empty when it has no remote source.
-pub fn url(reciter_id: &str, surah: u16, ayah: u16) -> String {
-    let folder = crate::library::folder_for(reciter_id);
+/// Build a per-ayah URL from an everyayah source folder (empty folder = no source).
+pub fn url_for(folder: &str, surah: u16, ayah: u16) -> String {
     if folder.is_empty() {
         return String::new();
     }
-    format!(
-        "https://everyayah.com/data/{folder}/{:03}{:03}.mp3",
-        surah, ayah
-    )
+    format!("https://everyayah.com/data/{folder}/{:03}{:03}.mp3", surah, ayah)
+}
+
+/// Remote per-ayah URL for a reciter, or empty when it has no remote source.
+pub fn url(reciter_id: &str, surah: u16, ayah: u16) -> String {
+    url_for(&crate::library::folder_for(reciter_id), surah, ayah)
 }
 
 pub fn audio_path(reciter_id: &str, surah: u16, ayah: u16) -> PathBuf {
@@ -30,6 +32,21 @@ pub fn audio_path(reciter_id: &str, surah: u16, ayah: u16) -> PathBuf {
 
 pub fn is_downloaded(reciter_id: &str, surah: u16, ayah: u16) -> bool {
     crate::library::is_downloaded(reciter_id, surah, ayah)
+}
+
+/// A single shared HTTP client. Building a `reqwest::Client` per request (the old
+/// behaviour) re-creates a connection pool and TLS state for every ayah.
+fn client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .build()
+                .expect("failed to build http client")
+        })
+        .clone()
 }
 
 /// Download one ayah if it is missing, bounded by `timeout`.
@@ -57,7 +74,12 @@ pub async fn ensure_downloaded(
 
 pub async fn download_file(url: &str, dest: &PathBuf) -> Result<(), AppError> {
     if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
+        tokio::task::spawn_blocking({
+            let parent = parent.to_path_buf();
+            move || std::fs::create_dir_all(parent)
+        })
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))??;
     }
     let mut attempt = 0;
     loop {
@@ -77,11 +99,7 @@ pub async fn download_file(url: &str, dest: &PathBuf) -> Result<(), AppError> {
 }
 
 async fn try_download(url: &str, dest: &PathBuf) -> Result<(), AppError> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .build()?;
-    let resp = client.get(url).send().await?;
+    let resp = client().get(url).send().await?;
     if !resp.status().is_success() {
         return Err(AppError::Other(format!("http {}", resp.status())));
     }
@@ -89,17 +107,24 @@ async fn try_download(url: &str, dest: &PathBuf) -> Result<(), AppError> {
     if bytes.len() < 1000 {
         return Err(AppError::Other("file too small".into()));
     }
-    std::fs::write(dest, &bytes)?;
+    // Write off the async runtime thread so a large file cannot block an executor.
+    let dest = dest.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
+        .await
+        .map_err(|e| AppError::Other(e.to_string()))??;
     Ok(())
 }
 
+/// Download every ayah of a surah. A single failed ayah is logged and skipped so
+/// one network hiccup does not abort the whole surah (or a full "download all").
 pub async fn download_surah(
     app: AppHandle,
     reciter_id: &str,
     surah: u16,
     ayah_count: u16,
 ) -> Result<(), AppError> {
-    if url(reciter_id, surah, 1).is_empty() {
+    let folder = crate::library::folder_for(reciter_id);
+    if folder.is_empty() {
         return Ok(());
     }
     let total = ayah_count as u32;
@@ -120,7 +145,12 @@ pub async fn download_surah(
             continue;
         }
         let dest = audio_path(reciter_id, surah, ayah);
-        download_file(&url(reciter_id, surah, ayah), &dest).await?;
+        let u = url_for(&folder, surah, ayah);
+        if let Err(e) = download_file(&u, &dest).await {
+            log::warn!("download {surah}:{ayah} failed: {e}");
+            done += 1;
+            continue;
+        }
         done += 1;
         let bytes = dest.metadata().map(|m| m.len()).unwrap_or(0);
         let _ = app.emit(
@@ -138,17 +168,16 @@ pub async fn download_surah(
 }
 
 pub async fn download_all(app: AppHandle, reciter_id: &str) -> Result<(), AppError> {
-    if url(reciter_id, 1, 1).is_empty() {
-        return Ok(());
-    }
     for s in crate::quran_data::SURAHS.iter() {
-        download_surah(app.clone(), reciter_id, s.number, s.ayah_count).await?;
+        // Continue past a failed surah; `download_surah` already skips bad ayahs.
+        let _ = download_surah(app.clone(), reciter_id, s.number, s.ayah_count).await;
     }
     Ok(())
 }
 
 pub fn prefetch(reciter_id: &str, surah: u16, start_ayah: u16, ayah_count: u16, count: u16) {
-    if url(reciter_id, surah, 1).is_empty() {
+    let folder = crate::library::folder_for(reciter_id);
+    if folder.is_empty() {
         return;
     }
     for i in 0..count {
@@ -159,7 +188,7 @@ pub fn prefetch(reciter_id: &str, surah: u16, start_ayah: u16, ayah_count: u16, 
         if is_downloaded(reciter_id, surah, ayah) {
             continue;
         }
-        let u = url(reciter_id, surah, ayah);
+        let u = url_for(&folder, surah, ayah);
         let dest = audio_path(reciter_id, surah, ayah);
         tokio::spawn(async move {
             let _ = download_file(&u, &dest).await;

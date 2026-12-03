@@ -1,77 +1,77 @@
 # 02 — Player Engine (`player.rs`)
 
 The player is the heart of Muallim Echo. It runs on a **dedicated OS thread**,
-owns the audio output, and turns a *plan* of cycles into gapless playback while
-emitting timing events back to the UI.
+owns the audio output, and turns a stream of per-ayah descriptors into gapless
+playback while emitting timing events back to the UI.
 
 ## Types
 
 ```rust
-pub struct PlayerHandle { tx: Sender<Cmd> }          // cloneable handle
+pub struct PlayerHandle { tx: Sender<EngineMsg> }   // cloneable handle
+
+pub enum EngineMsg {
+    Cmd(Cmd),
+    Prepared(PreparedAyah),   // one ready ayah streamed by the prep task
+}
 
 pub enum Cmd {
-    PlayPlan { cycles: Vec<Cycle>,
-               audio_paths: Vec<(u16,u16,PathBuf,u64,u64)>, // surah,ayah,path,start_ms,dur_ms
-               range_repeat: u32,   // 0 = infinite
-               volume: f32 },
-    Pause, Resume, Stop, SetVolume(f32), Shutdown,
+    PlaySequence { range_repeat: u32 /* 0 = infinite */, volume: f32, generation: u64 },
+    PrepDone { generation: u64 },
+    Pause, Resume, Stop, Shutdown,
+}
+
+pub struct PreparedAyah {
+    surah, ayah, path: PathBuf,
+    speech_start_ms: u64, speech_dur_ms: u64,
+    listen_ms: u64, silence_ms: u64,
+    generation: u64,   // guards against a stale prep task leaking items
 }
 
 pub struct AyahEvent    { surah, ayah, phase: String, listen_ms, silence_ms }
 pub struct SilenceEvent { surah, ayah, remaining_ms }
 ```
 
-`PlayerHandle` is just a `Sender<Cmd>`; `send()` ignores errors (fire-and-forget).
+`PlayerHandle` is just a cloneable `Sender<EngineMsg>`; `send()` ignores errors
+(fire-and-forget). Commands and `Prepared` items share **one FIFO channel**, so a
+`PlaySequence` is always processed before the `Prepared` items it triggers.
 
 ## Thread lifecycle
 
 ```mermaid
 flowchart TD
     Start([spawn_player]) --> Open{"DeviceSinkBuilder::open_default_sink()"}
-    Open -->|Err| ErrEmit["emit player_error<br/>drain until Shutdown"] --> End([thread exits])
+    Open -->|Err| ErrEmit["emit player_error<br/>drain until channel closes"] --> End([thread exits])
     Open -->|Ok| Connect["rodio::Player::connect_new(mixer)"]
-    Connect --> Recv{"rx.recv()"}
-    Recv -->|PlayPlan| Plan["handle PlayPlan"]
-    Recv -->|Pause| P["player.pause()"] --> Recv
-    Recv -->|Resume| R["player.play()"] --> Recv
-    Recv -->|Stop| St["stopped=true; player.stop()"] --> Recv
-    Recv -->|SetVolume v| V["player.set_volume(v)"] --> Recv
-    Recv -->|Shutdown| End
+    Connect --> Recv{"rx.recv_timeout(50ms)"}
+    Recv -->|PlaySequence| PS["reset state; set_volume; play()"]
+    Recv -->|Prepared| PA["push if generation matches; append in order"]
+    Recv -->|PrepDone| PD["mark all_prepared (same generation)"]
+    Recv -->|Pause/Resume/Stop/Shutdown| C["handle"] --> Recv
+    Recv -->|Timeout| Post["run_post: append, pass detection, guard"] --> Recv
     Recv -->|channel closed| End
 ```
 
 The thread is created **once** (lazily by `state::get_player`) and lives for the
-process lifetime; `Shutdown` is the only clean exit.
+process lifetime; `Shutdown` (or channel close) is the only clean exit.
 
-## The `PlayPlan` handler
+## Streaming & pass detection (`run_post`)
 
-```mermaid
-flowchart TD
-    A[PlayPlan] --> B["stopped=false; set_volume; play()"]
-    B --> C{"range_repeat==0 ?"}
-    C -->|yes| D["passes=None (infinite)"]
-    C -->|no| E["passes=Some(n)"]
-    D --> F{"stopped? pass_count>=n?"}
-    E --> F
-    F -->|yes| Emit["emit playback_finished (if not stopped)"]
-    F -->|no| G["for each cycle: find audio_path"]
-    G --> H["open+decode file<br/>try_seek(start) take_duration(dur)"]
-    H --> I["build CycleSource(audio+silence)<br/>append to player"]
-    I --> J{"all cycles appended?"}
-    J -->|no| G
-    J -->|yes| K["pass_count++"]
-    K --> L{"player.empty() && !stopped?"}
-    L -->|yes| M["drain rx.try_recv():<br/>Pause/Resume/Stop/Volume/Shutdown"]
-    M --> L
-    L -->|no| F
-```
+- Every loop iteration appends any not-yet-queued `Prepared` items (in order).
+- A pass is counted only when the queue has been **continuously empty for ≥150 ms**
+  (`empty_since`), so a transient `empty()` flicker between two sources is not a
+  false end-of-pass.
+- When `all_prepared` and the pass limit is reached → emit `playback_finished`.
+- If nothing could be prepared (`all_prepared && prepared.is_empty()`) → finish
+  instead of spinning.
+- Wall-clock guard: if nothing changed for 120 s the device is assumed stalled →
+  force-finish so the UI never hangs on "playing".
 
 Notes:
 - `range_repeat == 0` → infinite looping until `Stop`/`Shutdown`.
-- Per-cycle audio is decoded **each pass** (no decode cache); the file is opened,
-  seeked to `speech_start_ms`, and truncated to `speech_dur_ms`.
-- Between passes and during playback the loop polls the command channel every
-  ~50 ms, so Pause/Resume/Stop are responsive without a separate control thread.
+- Per-ayah audio is decoded each pass (no decode cache): the file is opened,
+  `skip_duration(speech_start_ms)` then `take_duration(speech_dur_ms)`.
+- The loop polls the command channel every ~50 ms, so Pause/Resume/Stop are
+  responsive without a separate control thread.
 
 ## `CycleSource` — one ayah = audio then silence
 
@@ -86,14 +86,6 @@ stateDiagram-v2
     Silence --> Silence: yield Zero samples (silence_duration)
     Silence --> [*]: silence exhausted -> None
 ```
-
-Emission points (verified against `next()`):
-
-| Transition | Event(s) emitted | Payload phase |
-|-----------|------------------|---------------|
-| first `next()` | `ayah_start` | `"listen"` |
-| audio → silence | `ayah_end` **and** `silence_start` | `"repeat"` / `remaining_ms` |
-| silence exhausted | *(none)* | — |
 
 `Source` trait plumbing:
 - `channels()` / `sample_rate()` come from the decoded audio (captured at build).
@@ -122,4 +114,4 @@ Because playback is a single queue on one `rodio::Player`:
 
 > Transport (previous / next / restart ayah) is implemented in the frontend by
 > re-issuing `play_range` with an adjusted ayah range; the engine itself only
-> plays the plan it is given.
+> plays the descriptors it is given.

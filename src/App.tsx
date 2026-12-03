@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -13,7 +13,6 @@ type Settings = {
   extra_mode_percent: boolean;
   extra_percent: number;
   extra_min_floor: number;
-  repeat_ayah: number;
   silent_gap_multiplier: number;
   play_basmala: boolean;
 };
@@ -22,7 +21,7 @@ type AyahEvent = { surah: number; ayah: number; phase: string; listen_ms: number
 type PreparingEvent = { surah: number; ayah: number; prepared: number; total: number };
 type DownloadProgress = { surah: number; ayah: number; done: number; total: number; bytes: number };
 type Bookmark = { surah: number; ayah: number; note: string };
-type Reciter = { id: string; name: string; builtin: boolean };
+type Reciter = { id: string; name: string; builtin: boolean; preset?: boolean };
 type ImportResult = { reciter_id: string; imported: number; skipped: number };
 type AyahTiming = { ayah: number; start_ms: number; end_ms: number };
 type Timing = { surah: number; ayahs: AyahTiming[] };
@@ -70,6 +69,13 @@ export default function App() {
   const [timingCalib, setTimingCalib] = useState(false);
   const [timing, setTiming] = useState<Timing | null>(null);
 
+  // Refs so the event listeners (registered once) always see the latest values
+  // without being torn down and re-subscribed on every toggle.
+  const showTextRef = useRef(showText);
+  const langRef = useRef(lang);
+  showTextRef.current = showText;
+  langRef.current = lang;
+
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
@@ -89,34 +95,32 @@ export default function App() {
 
   useEffect(() => {
     const unsubs: Array<() => void> = [];
+    const loadText = (surah: number, ayah: number) => {
+      if (!showTextRef.current) return;
+      invoke<string | null>("get_ayah_text", { surah, ayah })
+        .then((txt) => setText(txt ?? ""))
+        .catch(() => {});
+    };
     listen<AyahEvent>("ayah_start", (e) => {
       setCurrent({ surah: e.payload.surah, ayah: e.payload.ayah });
       setPhase("listen");
-      if (showText) {
-        invoke<string | null>("get_ayah_text", { surah: e.payload.surah, ayah: e.payload.ayah })
-          .then((txt) => setText(txt ?? ""))
-          .catch(() => {});
-      }
+      loadText(e.payload.surah, e.payload.ayah);
     }).then((u) => unsubs.push(u));
     listen<PreparingEvent>("playback_preparing", (e) => {
       setPrep({ prepared: e.payload.prepared, total: e.payload.total });
     }).then((u) => unsubs.push(u));
     listen<AyahEvent>("silence_start", (e) => {
       setPhase("repeat");
-      if (showText) {
-        invoke<string | null>("get_ayah_text", { surah: e.payload.surah, ayah: e.payload.ayah })
-          .then((txt) => setText(txt ?? ""))
-          .catch(() => {});
-      }
+      loadText(e.payload.surah, e.payload.ayah);
     }).then((u) => unsubs.push(u));
     listen("playback_finished", () => setPhase("finished")).then((u) => unsubs.push(u));
     listen<string>("player_error", (e) => setError(e.payload)).then((u) => unsubs.push(u));
     listen<DownloadProgress>("download_progress", (e) => {
       const p = e.payload;
-      setDownloadStatus(`${t(lang, "downloading")} ${p.surah}:${p.ayah} (${p.done}/${p.total})`);
+      setDownloadStatus(`${t(langRef.current, "downloading")} ${p.surah}:${p.ayah} (${p.done}/${p.total})`);
     }).then((u) => unsubs.push(u));
     return () => unsubs.forEach((u) => u());
-  }, [showText, lang]);
+  }, []);
 
   useEffect(() => {
     if (!reciterId) return;
@@ -148,6 +152,7 @@ export default function App() {
   const selectedSurah = surahs.find((s) => s.number === surah);
 
   const startRange = (s: number, f: number, tt: number) => {
+    setError("");
     setPrep({ prepared: 0, total: 0 });
     setPhase("preparing");
     invoke("play_range", { req: { surah: s, from: f, to: tt, range_repeat: 1, volume: 1.0, reciter_id: reciterId } })
@@ -155,6 +160,10 @@ export default function App() {
   };
 
   const play = () => startRange(surah, from, to);
+
+  const transport = (cmd: "pause" | "resume" | "stop") => {
+    invoke(cmd).catch((e) => setError(String(e)));
+  };
 
   const nextAyah = () => {
     if (!current) return;
@@ -209,7 +218,10 @@ export default function App() {
   const doDownloadSurah = () => {
     setDownloadStatus(t(lang, "downloading"));
     invoke("download_surah", { surah, reciterId })
-      .then(() => setDownloadStatus(""))
+      .then(() => {
+        setDownloadStatus("");
+        return invoke<number[]>("get_downloaded_surahs", { reciterId }).then(setDownloaded);
+      })
       .catch((e) => {
         setError(String(e));
         setDownloadStatus("");
@@ -219,7 +231,10 @@ export default function App() {
   const doDownloadAll = () => {
     setDownloadStatus(t(lang, "downloading"));
     invoke("download_all", { reciterId })
-      .then(() => setDownloadStatus(""))
+      .then(() => {
+        setDownloadStatus("");
+        return invoke<number[]>("get_downloaded_surahs", { reciterId }).then(setDownloaded);
+      })
       .catch((e) => {
         setError(String(e));
         setDownloadStatus("");
@@ -252,7 +267,7 @@ export default function App() {
   const pickFiles = async () => {
     try {
       const files = await open({ directory: false, multiple: true });
-      if (files) setFilePaths((Array.isArray(files) ? files : [files]).join(","));
+      if (files) setFilePaths(JSON.stringify(Array.isArray(files) ? files : [files]));
     } catch (e) {
       setError(String(e));
     }
@@ -296,10 +311,15 @@ export default function App() {
 
   const doImportSurahs = () => {
     if (!reciterId || !filePaths.trim()) return;
-    const paths = filePaths
-      .split(",")
-      .map((p) => p.trim())
-      .filter(Boolean);
+    let paths: string[];
+    try {
+      const parsed = JSON.parse(filePaths);
+      paths = Array.isArray(parsed) ? parsed.map(String) : [String(parsed)];
+    } catch {
+      // Fallback for a plain comma-separated list (paths without commas).
+      paths = filePaths.split(",").map((p) => p.trim()).filter(Boolean);
+    }
+    paths = paths.map((p) => p.trim()).filter(Boolean);
     if (paths.length === 0) return;
     setImportMsg(`${t(lang, "import")}…`);
     invoke<ImportResult>("import_surahs", { reciterId, paths })
@@ -316,7 +336,7 @@ export default function App() {
   const doDeleteReciter = () => {
     if (!reciterId) return;
     const rec = reciters.find((r) => r.id === reciterId);
-    if (rec?.builtin) return;
+    if (rec?.builtin || rec?.preset) return;
     if (!window.confirm(`${t(lang, "deleteReciter")}؟`)) return;
     invoke("delete_reciter", { reciterId })
       .then(() =>
@@ -412,9 +432,9 @@ export default function App() {
         <NumberField label={t(lang, "from")} value={from} min={1} max={selectedSurah?.ayah_count ?? 1} onCommit={setFrom} />
         <NumberField label={t(lang, "to")} value={to} min={1} max={selectedSurah?.ayah_count ?? 1} onCommit={setTo} />
         <button onClick={play}>{t(lang, "play")}</button>
-        <button onClick={() => invoke("pause")}>{t(lang, "pause")}</button>
-        <button onClick={() => invoke("resume")}>{t(lang, "resume")}</button>
-        <button onClick={() => invoke("stop")}>{t(lang, "stop")}</button>
+        <button onClick={() => transport("pause")}>{t(lang, "pause")}</button>
+        <button onClick={() => transport("resume")}>{t(lang, "resume")}</button>
+        <button onClick={() => transport("stop")}>{t(lang, "stop")}</button>
         <button onClick={prevAyah}>{t(lang, "prev")}</button>
         <button onClick={nextAyah}>{t(lang, "next")}</button>
         <button onClick={restartAyah}>{t(lang, "restart")}</button>
@@ -458,13 +478,6 @@ export default function App() {
           onCommit={(v) => settings && saveSettings({ ...settings, extra_seconds: v })}
         />
         <NumberField
-          label={t(lang, "repeatAyah")}
-          value={settings?.repeat_ayah ?? 1}
-          min={1}
-          max={20}
-          onCommit={(v) => settings && saveSettings({ ...settings, repeat_ayah: Math.round(v) })}
-        />
-        <NumberField
           label={t(lang, "gapMultiplier")}
           value={settings?.silent_gap_multiplier ?? 1}
           step={0.1}
@@ -491,7 +504,7 @@ export default function App() {
             <option key={r.id} value={r.id}>{r.name}</option>
           ))}
         </select>
-        <button onClick={doDeleteReciter}>{t(lang, "deleteReciter")}</button>
+        <button onClick={doDeleteReciter} disabled={!!reciters.find((r) => r.id === reciterId && (r.builtin || r.preset))}>{t(lang, "deleteReciter")}</button>
       </section>
 
       <section className="settings">

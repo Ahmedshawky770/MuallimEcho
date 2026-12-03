@@ -1,6 +1,5 @@
 use crate::error::AppResult;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use symphonia::core::audio::{Audio, GenericAudioBufferRef};
@@ -31,19 +30,12 @@ pub struct TrimCache {
     pub entries: std::collections::HashMap<String, TrimResult>,
 }
 
-pub fn file_hash(path: &Path) -> AppResult<String> {
-    let bytes = fs::read(path)?;
-    let mut h = Sha256::new();
-    h.update(&bytes);
-    Ok(hex::encode(h.finalize()))
-}
-
 /// Cheap cache key for an audio file.
 ///
-/// Unlike [`file_hash`], this never reads the whole file: it hashes the path,
-/// the file length and the modification time (plus a small header sample) so a
-/// changed/replaced file still produces a different key. This keeps per-ayah
-/// cache lookups O(1) in file size instead of O(file size).
+/// This never reads the whole file: it hashes the path, the file length and the
+/// modification time (plus a small header sample) so a changed/replaced file
+/// still produces a different key. This keeps per-ayah cache lookups O(1) in
+/// file size instead of O(file size).
 pub fn file_fingerprint(path: &Path) -> AppResult<String> {
     use std::hash::{Hash, Hasher};
 
@@ -250,43 +242,6 @@ pub fn decode_to_mono(path: &Path) -> AppResult<(Vec<f32>, f64)> {
     }
 
     Ok((samples, sample_rate))
-}
-
-/// Write mono `f32` samples to a 16-bit PCM WAV file.
-pub fn write_wav_mono(path: &Path, samples: &[f32], sample_rate: u32) -> AppResult<()> {
-    use std::io::Write;
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let channels: u16 = 1;
-    let bits: u16 = 16;
-    let byte_rate = sample_rate * channels as u32 * (bits as u32 / 8);
-    let block_align = channels * (bits / 8);
-    let data_len = (samples.len() as u32) * (bits as u32 / 8);
-
-    let mut out = Vec::with_capacity(44 + data_len as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_len).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&channels.to_le_bytes());
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&block_align.to_le_bytes());
-    out.extend_from_slice(&bits.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_len.to_le_bytes());
-    for &s in samples {
-        let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-
-    let mut f = fs::File::create(path)?;
-    f.write_all(&out)?;
-    Ok(())
 }
 
 // cache helpers

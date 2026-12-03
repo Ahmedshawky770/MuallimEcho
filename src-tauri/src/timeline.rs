@@ -17,12 +17,12 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            extra_seconds: 2.0,
+            extra_seconds: 0.0,
             extra_mode_percent: false,
             extra_percent: 0.3,
             extra_min_floor: 1.0,
             repeat_ayah: 1,
-            silent_gap_multiplier: 0.5,
+            silent_gap_multiplier: 1.0,
             play_basmala: true,
         }
     }
@@ -91,16 +91,33 @@ mod tests {
 
     #[test]
     fn silence_default() {
-        let s = Settings::default();
+        let s = Settings {
+            extra_seconds: 2.0,
+            silent_gap_multiplier: 0.5,
+            ..Default::default()
+        };
         // 0.5*2 + 2.0 = 3.0
         assert!((silence_duration(2.0, &s) - 3.0).abs() < 1e-9);
     }
 
     #[test]
     fn cycle_total() {
-        let s = Settings::default();
+        let s = Settings {
+            extra_seconds: 2.0,
+            silent_gap_multiplier: 0.5,
+            ..Default::default()
+        };
         // silence(2.0)=3.0 + listen 2.0 = 5.0
         assert!((silence_duration(2.0, &s) + 2.0 - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn repeat_equals_ayah_by_default() {
+        // Default settings make the repeat (silence) phase equal the reciter:
+        // listen == original audio and repeat == same duration.
+        let s = Settings::default();
+        assert_eq!(silence_duration(2.0, &s), 2.0);
+        assert_eq!(silence_duration(10.0, &s), 10.0);
     }
 
     #[test]
@@ -120,6 +137,7 @@ mod tests {
     fn multiplier() {
         let mut s = Settings::default();
         s.silent_gap_multiplier = 1.5;
+        s.extra_seconds = 2.0;
         // silence = 1.5*2 + 2 = 5
         assert!((silence_duration(2.0, &s) - 5.0).abs() < 1e-9);
     }
@@ -128,6 +146,8 @@ mod tests {
     fn build_cycles_repeat() {
         let s = Settings {
             repeat_ayah: 2,
+            extra_seconds: 2.0,
+            silent_gap_multiplier: 0.5,
             ..Default::default()
         };
         let durs = vec![AyahDuration {
@@ -145,7 +165,11 @@ mod tests {
 
     #[test]
     fn total_ten_ayahs() {
-        let s = Settings::default();
+        let s = Settings {
+            extra_seconds: 2.0,
+            silent_gap_multiplier: 0.5,
+            ..Default::default()
+        };
         let durs: Vec<AyahDuration> = (1..=10)
             .map(|i| AyahDuration {
                 surah: 2,

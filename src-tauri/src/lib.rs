@@ -2,6 +2,7 @@ pub mod analyzer;
 pub mod commands;
 pub mod downloader;
 pub mod error;
+pub mod library;
 pub mod player;
 pub mod quran_data;
 pub mod state;
@@ -18,6 +19,7 @@ pub fn run() {
                 .level(log::LevelFilter::Info)
                 .build(),
         )
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let _ = storage::ensure_dirs();
             let state = state::AppState::new(app.handle().clone());
@@ -26,6 +28,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_surahs,
+            commands::get_reciters,
+            commands::add_reciter,
+            commands::import_surahs,
+            commands::delete_reciter,
+            commands::get_timing,
+            commands::save_timing,
+            commands::import_timing,
+            commands::get_downloaded_surahs,
             commands::get_ayah_text,
             commands::get_settings,
             commands::set_settings,

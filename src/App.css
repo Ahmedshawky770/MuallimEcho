@@ -47,3 +47,6 @@ header h1 { margin: 0; font-size: 28px; line-height: 1.4; color: var(--accent); 
 .muted { color: var(--muted); font-size: 14px; }
 .bookmarks { margin: 0; padding-inline-start: 20px; color: var(--muted); }
 .settings h3 { margin: 0; font-size: 18px; color: var(--accent); }
+.settings button { padding: 10px 16px; border: none; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; font-weight: 600; }
+.settings button:disabled { opacity: 0.5; cursor: not-allowed; }
+.settings input[type="text"], .settings select { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); }

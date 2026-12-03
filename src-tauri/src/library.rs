@@ -1,0 +1,553 @@
+//! Reciter library: registry of reciters and import of local audio.
+//!
+//! Audio is stored per reciter under `audio/<reciter_id>/<SSS>/<AAA>.mp3`
+//! (the builtin reciter keeps the legacy `audio/<SSS>/<AAA>.mp3` layout so
+//! previously downloaded files keep working). Imported files use the
+//! everyayah-style name `SSSSSAAAA.mp3` (e.g. `002255.mp3`).
+
+use crate::error::{AppError, AppResult};
+use crate::quran_data;
+use crate::storage;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const BUILTIN_ID: &str = "husary";
+pub const BUILTIN_NAME: &str = "محمود خليل";
+pub const BUILTIN_FOLDER: &str = "Husary_Muallim_128kbps";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Reciter {
+    pub id: String,
+    pub name: String,
+    pub builtin: bool,
+    /// everyayah source folder for per-ayah downloads (None for local imports).
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+/// Ready-made reciters sourced from everyayah (per-ayah files, no model needed).
+/// `(id, display name, everyayah folder)`. Ids are unique. All folders verified.
+pub const PRESETS: &[(&str, &str, &str)] = &[
+    ("husary", "محمود خليل (معلم)", "Husary_Muallim_128kbps"),
+    ("Husary_128kbps", "محمود خليل", "Husary_128kbps"),
+    ("Husary_128kbps_Mujawwad", "محمود خليل (مجود)", "Husary_128kbps_Mujawwad"),
+    ("Minshawy_Teacher_128kbps", "المنشاوي (معلم)", "Minshawy_Teacher_128kbps"),
+    ("Minshawy_Murattal_128kbps", "المنشاوي (مرتل)", "Minshawy_Murattal_128kbps"),
+    ("Minshawy_Mujawwad_192kbps", "المنشاوي (مجود)", "Minshawy_Mujawwad_192kbps"),
+    ("Abdul_Basit_Mujawwad_128kbps", "عبد الباسط (مجود)", "Abdul_Basit_Mujawwad_128kbps"),
+    ("Abdul_Basit_Murattal_192kbps", "عبد الباسط (مرتل)", "Abdul_Basit_Murattal_192kbps"),
+    ("Alafasy_128kbps", "مشاري العفاسي", "Alafasy_128kbps"),
+    ("Abdurrahmaan_As-Sudais_192kbps", "عبد الرحمن السديس", "Abdurrahmaan_As-Sudais_192kbps"),
+    ("Abu_Bakr_Ash-Shaatree_128kbps", "أبو بكر الشاطري", "Abu_Bakr_Ash-Shaatree_128kbps"),
+    ("Hudhaify_128kbps", "علي الحذيفي", "Hudhaify_128kbps"),
+    ("MaherAlMuaiqly128kbps", "ماهر المعيقلي", "MaherAlMuaiqly128kbps"),
+    ("Ghamadi_40kbps", "سعد الغامدي", "Ghamadi_40kbps"),
+    ("Ahmed_Neana_128kbps", "أحمد نعينع", "Ahmed_Neana_128kbps"),
+    ("Yasser_Ad-Dussary_128kbps", "ياسر الدوسري", "Yasser_Ad-Dussary_128kbps"),
+    ("Hani_Rifai_192kbps", "عبد الهادي رفاعي", "Hani_Rifai_192kbps"),
+    ("Nasser_Alqatami_128kbps", "ناصر القطامي", "Nasser_Alqatami_128kbps"),
+    ("Muhammad_Ayyoub_128kbps", "محمد أيوب", "Muhammad_Ayyoub_128kbps"),
+    ("Muhammad_Jibreel_128kbps", "محمد جبريل", "Muhammad_Jibreel_128kbps"),
+    ("Abdullah_Basfar_192kbps", "عبد الله باسفر", "Abdullah_Basfar_192kbps"),
+    ("Ali_Jaber_64kbps", "علي جابر", "Ali_Jaber_64kbps"),
+    ("Fares_Abbad_64kbps", "فارس عباد", "Fares_Abbad_64kbps"),
+    ("Ibrahim_Akhdar_32kbps", "إبراهيم الأخضر", "Ibrahim_Akhdar_32kbps"),
+    ("Mustafa_Ismail_48kbps", "مصطفى إسماعيل", "Mustafa_Ismail_48kbps"),
+    ("Sahl_Yassin_128kbps", "سهل ياسين", "Sahl_Yassin_128kbps"),
+    ("Salaah_AbdulRahman_Bukhatir_128kbps", "صلاح عبد الرحمن بوخاطر", "Salaah_AbdulRahman_Bukhatir_128kbps"),
+    ("Salah_Al_Budair_128kbps", "صلاح البدير", "Salah_Al_Budair_128kbps"),
+    ("Saood_ash-Shuraym_128kbps", "سعود الشريم", "Saood_ash-Shuraym_128kbps"),
+    ("Yaser_Salamah_128kbps", "ياسر سلامة", "Yaser_Salamah_128kbps"),
+    ("Mohammad_al_Tablaway_128kbps", "محمد الطبلواي", "Mohammad_al_Tablaway_128kbps"),
+    ("Muhammad_AbdulKareem_128kbps", "محمد عبد الكريم", "Muhammad_AbdulKareem_128kbps"),
+    ("Akram_AlAlaqimy_128kbps", "أكرم العلقمي", "Akram_AlAlaqimy_128kbps"),
+    ("Ali_Hajjaj_AlSuesy_128kbps", "علي حجاج السويسي", "Ali_Hajjaj_AlSuesy_128kbps"),
+    ("aziz_alili_128kbps", "عزيز عليلي", "aziz_alili_128kbps"),
+    ("Khaalid_Abdullaah_al-Qahtaanee_192kbps", "خالد عبد الله القحطاني", "Khaalid_Abdullaah_al-Qahtaanee_192kbps"),
+    ("Abdullah_Matroud_128kbps", "عبد الله مطرود", "Abdullah_Matroud_128kbps"),
+    ("Abdullaah_3awwaad_Al-Juhaynee_128kbps", "عبد الله عواد الجهني", "Abdullaah_3awwaad_Al-Juhaynee_128kbps"),
+    ("ahmed_ibn_ali_al_ajamy_128kbps", "أحمد بن علي العجمي", "ahmed_ibn_ali_al_ajamy_128kbps"),
+    ("khalefa_al_tunaiji_64kbps", "خليفة الطناجي", "khalefa_al_tunaiji_64kbps"),
+    ("Ayman_Sowaid_64kbps", "أيمن سويد", "Ayman_Sowaid_64kbps"),
+    ("Nabil_Rifa3i_48kbps", "نبيل رفاعي", "Nabil_Rifa3i_48kbps"),
+    ("Parhizgar_48kbps", "برهيزجار", "Parhizgar_48kbps"),
+    ("Karim_Mansoori_40kbps", "كريم منصوري", "Karim_Mansoori_40kbps"),
+];
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ImportResult {
+    pub reciter_id: String,
+    pub imported: u32,
+    pub skipped: u32,
+}
+
+pub fn default_reciters() -> Vec<Reciter> {
+    PRESETS
+        .iter()
+        .map(|(id, name, folder)| Reciter {
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+            builtin: *id == BUILTIN_ID,
+            folder: Some((*folder).to_string()),
+        })
+        .collect()
+}
+
+/// All reciters: the built-in presets plus any saved local imports (deduped).
+pub fn all_reciters() -> Vec<Reciter> {
+    let mut list = default_reciters();
+    for r in load() {
+        if !list.iter().any(|x| x.id == r.id) {
+            list.push(r);
+        }
+    }
+    list
+}
+
+/// everyayah source folder for a reciter (empty when it has no remote source).
+pub fn folder_for(reciter_id: &str) -> String {
+    if reciter_id.is_empty() || reciter_id == BUILTIN_ID {
+        return BUILTIN_FOLDER.to_string();
+    }
+    for r in all_reciters() {
+        if r.id == reciter_id {
+            return r.folder.clone().unwrap_or_default();
+        }
+    }
+    String::new()
+}
+
+pub fn load() -> Vec<Reciter> {
+    let v: Vec<Reciter> = storage::load_json(&storage::reciters_path());
+    if v.is_empty() {
+        default_reciters()
+    } else {
+        v
+    }
+}
+
+pub fn save(list: &[Reciter]) -> AppResult<()> {
+    storage::save_json(&storage::reciters_path(), list)
+}
+
+/// Directory that holds a reciter's audio. The builtin reciter uses the
+/// legacy root so existing downloads are not orphaned.
+pub fn audio_dir(reciter_id: &str) -> PathBuf {
+    if reciter_id.is_empty() || reciter_id == BUILTIN_ID {
+        storage::audio_dir()
+    } else {
+        storage::audio_dir().join("reciters").join(reciter_id)
+    }
+}
+
+pub fn audio_path(reciter_id: &str, surah: u16, ayah: u16) -> PathBuf {
+    audio_dir(reciter_id)
+        .join(format!("{:03}", surah))
+        .join(format!("{:03}.mp3", ayah))
+}
+
+pub fn is_downloaded(reciter_id: &str, surah: u16, ayah: u16) -> bool {
+    let p = audio_path(reciter_id, surah, ayah);
+    p.exists() && p.metadata().map(|m| m.len() > 1000).unwrap_or(false)
+}
+
+/// Path of a whole-surah audio file (imported as `NNN.mp3`).
+pub fn full_path(reciter_id: &str, surah: u16) -> PathBuf {
+    audio_dir(reciter_id)
+        .join(format!("{:03}", surah))
+        .join("full.mp3")
+}
+
+/// True when a whole-surah file has been imported for this surah.
+pub fn has_full(reciter_id: &str, surah: u16) -> bool {
+    let p = full_path(reciter_id, surah);
+    p.exists() && p.metadata().map(|m| m.len() > 1000).unwrap_or(false)
+}
+
+/// One ayah's timing within a whole-surah file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AyahTiming {
+    pub ayah: u16,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// Per-ayah timing map for a whole-surah file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Timing {
+    pub surah: u16,
+    pub ayahs: Vec<AyahTiming>,
+}
+
+/// Path of the timing JSON for a whole-surah file.
+pub fn timing_path(reciter_id: &str, surah: u16) -> PathBuf {
+    audio_dir(reciter_id)
+        .join(format!("{:03}", surah))
+        .join("timing.json")
+}
+
+/// Load the timing map for a surah, or `None` when absent/invalid.
+pub fn load_timing(reciter_id: &str, surah: u16) -> Option<Timing> {
+    let s = std::fs::read_to_string(timing_path(reciter_id, surah)).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+fn json_ms(entry: &serde_json::Value, key: &str) -> u64 {
+    entry
+        .get(key)
+        .and_then(|x| x.as_u64())
+        .or_else(|| entry.get(format!("{key}_ms")).and_then(|x| x.as_u64()))
+        .unwrap_or(0)
+}
+
+/// Parse a ready-made timing JSON in one of several common shapes:
+/// - `{ "surah": 1, "ayahs": [ { "ayah": 1, "start_ms": 0, "end_ms": 5200 } ] }`
+/// - `{ "segments": [ { "surah": 1, "ayah": 1, "start": 0, "end": 5200 } ] }`
+/// - a top-level array of `{ "start", "end" }` (ayah = position + 1)
+pub fn parse_timing_json(s: &str) -> Option<Timing> {
+    let v: serde_json::Value = serde_json::from_str(s).ok()?;
+    let surah = v.get("surah").and_then(|x| x.as_u64()).unwrap_or(0) as u16;
+
+    let arr = if let Some(a) = v.get("ayahs").and_then(|a| a.as_array()) {
+        a.clone()
+    } else if let Some(a) = v.get("segments").and_then(|a| a.as_array()) {
+        a.clone()
+    } else if v.is_array() {
+        v.as_array().cloned().unwrap_or_default()
+    } else {
+        return None;
+    };
+
+    let mut ayahs = Vec::new();
+    for (i, e) in arr.iter().enumerate() {
+        let ayah = e
+            .get("ayah")
+            .and_then(|x| x.as_u64())
+            .map(|x| x as u16)
+            .unwrap_or((i + 1) as u16);
+        ayahs.push(AyahTiming {
+            ayah,
+            start_ms: json_ms(e, "start"),
+            end_ms: json_ms(e, "end"),
+        });
+    }
+    Some(Timing { surah, ayahs })
+}
+
+/// Import a ready-made timing JSON file and attach it to a surah.
+pub fn import_timing_file(reciter_id: &str, path: &str) -> AppResult<Timing> {
+    let s = std::fs::read_to_string(path)?;
+    let mut t = parse_timing_json(&s)
+        .ok_or_else(|| AppError::Invalid("unrecognised timing json".into()))?;
+    if t.surah == 0 {
+        // Derive the surah from the file name (e.g. `001.json`).
+        let fname = Path::new(path)
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or("");
+        if let Some(Entry::Full(surah)) = parse_entry(fname) {
+            t.surah = surah;
+        }
+    }
+    if t.surah == 0 || !valid_surah(t.surah) {
+        return Err(AppError::Invalid("missing/invalid surah".into()));
+    }
+    t.ayahs.retain(|a| valid_ayah(t.surah, a.ayah));
+    t.ayahs.sort_by_key(|a| a.ayah);
+    if t.ayahs.is_empty() {
+        return Err(AppError::Invalid("no valid ayah timings".into()));
+    }
+    save_timing(reciter_id, &t)?;
+    Ok(t)
+}
+
+/// Persist the timing map for a surah.
+pub fn save_timing(reciter_id: &str, timing: &Timing) -> AppResult<()> {
+    storage::save_json(&timing_path(reciter_id, timing.surah), timing)
+}
+
+/// True when a valid timing map exists for this surah.
+pub fn has_timing(reciter_id: &str, surah: u16) -> bool {
+    load_timing(reciter_id, surah).is_some()
+}
+
+/// A parsed import file name.
+enum Entry {
+    /// Per-ayah file `SSSSSAAAA.mp3`.
+    Ayah(u16, u16),
+    /// Whole-surah file `NNN.mp3`.
+    Full(u16),
+}
+
+/// Parse an import file name into an [`Entry`].
+///
+/// Accepts per-ayah `SSSSSAAAA.mp3` (6 leading digits) and whole-surah files
+/// whose name starts with 1-3 digits (e.g. `001.mp3`, `1.mp3`,
+/// `001 - الفاتحة.mp3`). Trailing text after the leading digits is ignored.
+fn parse_entry(name: &str) -> Option<Entry> {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    let digits: String = stem
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    match digits.len() {
+        6 => {
+            let surah: u16 = digits[0..3].parse().ok()?;
+            let ayah: u16 = digits[3..6].parse().ok()?;
+            Some(Entry::Ayah(surah, ayah))
+        }
+        1..=3 => {
+            let surah: u16 = digits.parse().ok()?;
+            Some(Entry::Full(surah))
+        }
+        _ => None,
+    }
+}
+
+/// True when `surah` is a real surah of the Quran.
+fn valid_surah(surah: u16) -> bool {
+    quran_data::surah_info(surah).is_some()
+}
+
+/// True when `(surah, ayah)` is a real ayah of the Quran.
+fn valid_ayah(surah: u16, ayah: u16) -> bool {
+    quran_data::surah_info(surah)
+        .map(|i| ayah >= 1 && ayah <= i.ayah_count)
+        .unwrap_or(false)
+}
+
+fn copy_ayah(src: &Path, dest_dir: &Path, surah: u16, ayah: u16) -> AppResult<()> {
+    let dest = dest_dir
+        .join(format!("{:03}", surah))
+        .join(format!("{:03}.mp3", ayah));
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(src, &dest)?;
+    Ok(())
+}
+
+/// Copy a whole-surah file into `dest_dir` (kept as-is; playback decodes on
+/// the fly, which is fast and memory-light even for large files).
+fn copy_full(src: &Path, dest_dir: &Path, surah: u16) -> AppResult<()> {
+    let dir = dest_dir.join(format!("{:03}", surah));
+    std::fs::create_dir_all(&dir)?;
+    let dest = dir.join("full.mp3");
+    std::fs::copy(src, &dest)?;
+
+    // Pick up a sibling timing JSON (e.g. `001.json` next to `001.mp3`).
+    let json = src.with_extension("json");
+    if json.exists()
+        && let Ok(s) = std::fs::read_to_string(&json)
+        && let Ok(t) = serde_json::from_str::<Timing>(&s)
+    {
+        storage::save_json(&dir.join("timing.json"), &t)?;
+    }
+    Ok(())
+}
+
+/// Import one file into `dest`. Returns `true` when the file was recognised
+/// and stored. A file that is recognised but cannot be converted (e.g. an
+/// undecodable audio file) is skipped rather than aborting the whole import.
+fn import_file(src: &Path, dest: &Path) -> AppResult<bool> {
+    let fname = src.file_name().and_then(|f| f.to_str()).unwrap_or("");
+    match parse_entry(fname) {
+        Some(Entry::Ayah(s, a)) if valid_ayah(s, a) => {
+            copy_ayah(src, dest, s, a)?;
+            Ok(true)
+        }
+        Some(Entry::Full(s)) if valid_surah(s) => match copy_full(src, dest, s) {
+            Ok(()) => Ok(true),
+            Err(_) => Ok(false),
+        },
+        _ => Ok(false),
+    }
+}
+
+fn make_id(name: &str) -> String {
+    let slug: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() % 1_000_000)
+        .unwrap_or(0);
+    let base = if slug.is_empty() {
+        "reciter".to_string()
+    } else {
+        slug
+    };
+    format!("{base}-{nanos:06}")
+}
+
+/// Recursively import every recognised audio file under `root` into `dest`.
+fn import_tree(root: &Path, dest: &Path) -> AppResult<(u32, u32)> {
+    let mut imported = 0;
+    let mut skipped = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if import_file(&p, dest)? {
+                imported += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+    }
+    Ok((imported, skipped))
+}
+
+/// Create a new reciter named `name` and import all matching files under
+/// `folder`. If a reciter with the same name already exists, files are merged
+/// into it instead of creating a duplicate.
+pub fn import_reciter(name: String, folder: &str) -> AppResult<ImportResult> {
+    let root = PathBuf::from(folder);
+    if !root.is_dir() {
+        return Err(AppError::NotFound(format!("folder: {folder}")));
+    }
+    let mut list = load();
+    if let Some(existing) = list.iter().find(|r| r.name == name) {
+        let id = existing.id.clone();
+        let dest = audio_dir(&id);
+        let (imported, skipped) = import_tree(&root, &dest)?;
+        return Ok(ImportResult {
+            reciter_id: id,
+            imported,
+            skipped,
+        });
+    }
+    let id = make_id(&name);
+    list.push(Reciter {
+        id: id.clone(),
+        name,
+        builtin: false,
+        folder: None,
+    });
+    save(&list)?;
+    let dest = audio_dir(&id);
+    let (imported, skipped) = import_tree(&root, &dest)?;
+    Ok(ImportResult {
+        reciter_id: id,
+        imported,
+        skipped,
+    })
+}
+
+/// Import files and/or folders (named `SSSSSAAAA.mp3` or `NNN.mp3`) into an
+/// existing reciter.
+pub fn import_paths(reciter_id: &str, paths: &[String]) -> AppResult<ImportResult> {
+    let dest = audio_dir(reciter_id);
+    let mut imported = 0;
+    let mut skipped = 0;
+    for p in paths {
+        let pb = PathBuf::from(p);
+        if pb.is_dir() {
+            let (i, s) = import_tree(&pb, &dest)?;
+            imported += i;
+            skipped += s;
+        } else if import_file(&pb, &dest)? {
+            imported += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    Ok(ImportResult {
+        reciter_id: reciter_id.to_string(),
+        imported,
+        skipped,
+    })
+}
+
+/// True when a surah is ready to play offline (full file, timing, or all per-ayah files).
+pub fn surah_ready(reciter_id: &str, surah: u16) -> bool {
+    if has_timing(reciter_id, surah) || has_full(reciter_id, surah) {
+        return true;
+    }
+    let count = quran_data::surah_info(surah)
+        .map(|i| i.ayah_count)
+        .unwrap_or(0);
+    count > 0 && (1..=count).all(|a| is_downloaded(reciter_id, surah, a))
+}
+
+/// Remove an imported reciter and its audio. The builtin reciter is kept.
+pub fn delete_reciter(reciter_id: &str) -> AppResult<()> {
+    if reciter_id.is_empty() || reciter_id == BUILTIN_ID {
+        return Ok(());
+    }
+    let dir = audio_dir(reciter_id);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    let mut list = load();
+    list.retain(|r| r.id != reciter_id);
+    save(&list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_import_names() {
+        assert!(matches!(
+            parse_entry("002255.mp3"),
+            Some(Entry::Ayah(2, 255))
+        ));
+        assert!(matches!(parse_entry("001001.mp3"), Some(Entry::Ayah(1, 1))));
+        assert!(matches!(parse_entry("114006.mp3"), Some(Entry::Ayah(114, 6))));
+        assert!(matches!(parse_entry("001.mp3"), Some(Entry::Full(1))));
+        assert!(matches!(parse_entry("002.mp3"), Some(Entry::Full(2))));
+        assert!(matches!(parse_entry("1.mp3"), Some(Entry::Full(1))));
+        assert!(matches!(
+            parse_entry("001 - الفاتحة.mp3"),
+            Some(Entry::Full(1))
+        ));
+        assert!(parse_entry("foo.mp3").is_none());
+        assert!(parse_entry("00100.mp3").is_none());
+    }
+
+    #[test]
+    fn parse_timing_formats() {
+        let a = parse_timing_json(
+            r#"{"surah":1,"ayahs":[{"ayah":1,"start_ms":0,"end_ms":4000}]}"#,
+        )
+        .unwrap();
+        assert_eq!(a.surah, 1);
+        assert_eq!(a.ayahs[0].end_ms, 4000);
+
+        let b = parse_timing_json(
+            r#"{"segments":[{"surah":1,"ayah":2,"start":100,"end":900}]}"#,
+        )
+        .unwrap();
+        assert_eq!(b.ayahs[0].ayah, 2);
+        assert_eq!(b.ayahs[0].start_ms, 100);
+
+        let c = parse_timing_json(r#"[{"start":0,"end":500},{"start":500,"end":1000}]"#)
+            .unwrap();
+        assert_eq!(c.ayahs.len(), 2);
+        assert_eq!(c.ayahs[1].ayah, 2);
+    }
+
+    #[test]
+    fn audio_path_scopes_by_reciter() {
+        let builtin = audio_path(BUILTIN_ID, 2, 255);
+        assert!(builtin.to_string_lossy().ends_with("002/255.mp3"));
+        let other = audio_path("abc-000001", 2, 255);
+        assert!(other
+            .to_string_lossy()
+            .ends_with("reciters/abc-000001/002/255.mp3"));
+    }
+}

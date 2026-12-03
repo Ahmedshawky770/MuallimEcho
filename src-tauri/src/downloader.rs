@@ -1,5 +1,4 @@
 use crate::error::AppError;
-use crate::storage;
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter};
@@ -13,22 +12,47 @@ pub struct DownloadProgress {
     pub bytes: u64,
 }
 
-pub fn url(surah: u16, ayah: u16) -> String {
+/// Remote per-ayah URL for a reciter, or empty when it has no remote source.
+pub fn url(reciter_id: &str, surah: u16, ayah: u16) -> String {
+    let folder = crate::library::folder_for(reciter_id);
+    if folder.is_empty() {
+        return String::new();
+    }
     format!(
-        "https://everyayah.com/data/Husary_Muallim_128kbps/{:03}{:03}.mp3",
+        "https://everyayah.com/data/{folder}/{:03}{:03}.mp3",
         surah, ayah
     )
 }
 
-pub fn audio_path(surah: u16, ayah: u16) -> PathBuf {
-    storage::audio_dir()
-        .join(format!("{:03}", surah))
-        .join(format!("{:03}.mp3", ayah))
+pub fn audio_path(reciter_id: &str, surah: u16, ayah: u16) -> PathBuf {
+    crate::library::audio_path(reciter_id, surah, ayah)
 }
 
-pub fn is_downloaded(surah: u16, ayah: u16) -> bool {
-    let p = audio_path(surah, ayah);
-    p.exists() && p.metadata().map(|m| m.len() > 1000).unwrap_or(false)
+pub fn is_downloaded(reciter_id: &str, surah: u16, ayah: u16) -> bool {
+    crate::library::is_downloaded(reciter_id, surah, ayah)
+}
+
+/// Download one ayah if it is missing, bounded by `timeout`.
+///
+/// Reciters with a remote source (everyayah folder) are downloaded on demand;
+/// local-only reciters just report whether the file is present. Returns `true`
+/// when the file is present afterwards.
+pub async fn ensure_downloaded(
+    reciter_id: &str,
+    surah: u16,
+    ayah: u16,
+    timeout: std::time::Duration,
+) -> bool {
+    if is_downloaded(reciter_id, surah, ayah) {
+        return true;
+    }
+    let url = url(reciter_id, surah, ayah);
+    if url.is_empty() {
+        return false;
+    }
+    let dest = audio_path(reciter_id, surah, ayah);
+    let _ = tokio::time::timeout(timeout, download_file(&url, &dest)).await;
+    is_downloaded(reciter_id, surah, ayah)
 }
 
 pub async fn download_file(url: &str, dest: &PathBuf) -> Result<(), AppError> {
@@ -69,11 +93,19 @@ async fn try_download(url: &str, dest: &PathBuf) -> Result<(), AppError> {
     Ok(())
 }
 
-pub async fn download_surah(app: AppHandle, surah: u16, ayah_count: u16) -> Result<(), AppError> {
+pub async fn download_surah(
+    app: AppHandle,
+    reciter_id: &str,
+    surah: u16,
+    ayah_count: u16,
+) -> Result<(), AppError> {
+    if url(reciter_id, surah, 1).is_empty() {
+        return Ok(());
+    }
     let total = ayah_count as u32;
     let mut done = 0u32;
     for ayah in 1..=ayah_count {
-        if is_downloaded(surah, ayah) {
+        if is_downloaded(reciter_id, surah, ayah) {
             done += 1;
             let _ = app.emit(
                 "download_progress",
@@ -87,8 +119,8 @@ pub async fn download_surah(app: AppHandle, surah: u16, ayah_count: u16) -> Resu
             );
             continue;
         }
-        let dest = audio_path(surah, ayah);
-        download_file(&url(surah, ayah), &dest).await?;
+        let dest = audio_path(reciter_id, surah, ayah);
+        download_file(&url(reciter_id, surah, ayah), &dest).await?;
         done += 1;
         let bytes = dest.metadata().map(|m| m.len()).unwrap_or(0);
         let _ = app.emit(
@@ -105,24 +137,30 @@ pub async fn download_surah(app: AppHandle, surah: u16, ayah_count: u16) -> Resu
     Ok(())
 }
 
-pub async fn download_all(app: AppHandle) -> Result<(), AppError> {
+pub async fn download_all(app: AppHandle, reciter_id: &str) -> Result<(), AppError> {
+    if url(reciter_id, 1, 1).is_empty() {
+        return Ok(());
+    }
     for s in crate::quran_data::SURAHS.iter() {
-        download_surah(app.clone(), s.number, s.ayah_count).await?;
+        download_surah(app.clone(), reciter_id, s.number, s.ayah_count).await?;
     }
     Ok(())
 }
 
-pub fn prefetch(surah: u16, start_ayah: u16, ayah_count: u16, count: u16) {
+pub fn prefetch(reciter_id: &str, surah: u16, start_ayah: u16, ayah_count: u16, count: u16) {
+    if url(reciter_id, surah, 1).is_empty() {
+        return;
+    }
     for i in 0..count {
         let ayah = start_ayah.saturating_add(i as u16);
         if ayah == 0 || ayah > ayah_count {
             break;
         }
-        if is_downloaded(surah, ayah) {
+        if is_downloaded(reciter_id, surah, ayah) {
             continue;
         }
-        let u = url(surah, ayah);
-        let dest = audio_path(surah, ayah);
+        let u = url(reciter_id, surah, ayah);
+        let dest = audio_path(reciter_id, surah, ayah);
         tokio::spawn(async move {
             let _ = download_file(&u, &dest).await;
         });
@@ -136,18 +174,20 @@ mod tests {
     #[test]
     fn url_pattern() {
         assert_eq!(
-            url(2, 255),
+            url(crate::library::BUILTIN_ID, 2, 255),
             "https://everyayah.com/data/Husary_Muallim_128kbps/002255.mp3"
         );
         assert_eq!(
-            url(1, 1),
-            "https://everyayah.com/data/Husary_Muallim_128kbps/001001.mp3"
+            url("Alafasy_128kbps", 1, 1),
+            "https://everyayah.com/data/Alafasy_128kbps/001001.mp3"
         );
+        // local-only reciter has no remote source
+        assert_eq!(url("local-xyz", 1, 1), "");
     }
 
     #[test]
     fn audio_path_format() {
-        let p = audio_path(1, 1);
+        let p = audio_path(crate::library::BUILTIN_ID, 1, 1);
         assert!(p.to_string_lossy().ends_with("001/001.mp3"));
     }
 }

@@ -38,6 +38,40 @@ pub fn file_hash(path: &Path) -> AppResult<String> {
     Ok(hex::encode(h.finalize()))
 }
 
+/// Cheap cache key for an audio file.
+///
+/// Unlike [`file_hash`], this never reads the whole file: it hashes the path,
+/// the file length and the modification time (plus a small header sample) so a
+/// changed/replaced file still produces a different key. This keeps per-ayah
+/// cache lookups O(1) in file size instead of O(file size).
+pub fn file_fingerprint(path: &Path) -> AppResult<String> {
+    use std::hash::{Hash, Hasher};
+
+    let meta = fs::metadata(path)?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+
+    // Sample the first 64 KiB (if present) so two files with identical
+    // size+mtime but different content still get distinct keys.
+    let mut sample = Vec::new();
+    if let Ok(f) = fs::File::open(path) {
+        use std::io::Read;
+        let mut f = std::io::BufReader::new(f).take(64 * 1024);
+        let _ = f.read_to_end(&mut sample);
+    }
+
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    meta.len().hash(&mut h);
+    mtime.hash(&mut h);
+    sample.hash(&mut h);
+    Ok(format!("{:016x}", h.finish()))
+}
+
 pub fn detect_trim(
     samples: &[f32],
     sample_rate: f64,
@@ -93,12 +127,27 @@ pub fn analyze_file(
     threshold_db: f64,
     margin_ms: u64,
 ) -> AppResult<TrimResult> {
+    let (samples, sample_rate) = decode_to_mono(path)?;
+    let (start_ms, end_ms, total_ms) = detect_trim(&samples, sample_rate, threshold_db, margin_ms);
+
+    Ok(TrimResult {
+        surah,
+        ayah,
+        speech_start_ms: start_ms,
+        speech_end_ms: end_ms.max(start_ms),
+        duration_ms: total_ms,
+    })
+}
+
+/// Decode any supported audio file to mono `f32` samples plus its sample rate.
+pub fn decode_to_mono(path: &Path) -> AppResult<(Vec<f32>, f64)> {
     // Decode to mono f32 samples
     let src = fs::File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(src), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
+        let ext = ext.to_lowercase();
+        hint.with_extension(&ext);
     }
     let probed = symphonia::default::get_probe()
         .probe(
@@ -200,15 +249,44 @@ pub fn analyze_file(
         }
     }
 
-    let (start_ms, end_ms, total_ms) = detect_trim(&samples, sample_rate, threshold_db, margin_ms);
+    Ok((samples, sample_rate))
+}
 
-    Ok(TrimResult {
-        surah,
-        ayah,
-        speech_start_ms: start_ms,
-        speech_end_ms: end_ms.max(start_ms),
-        duration_ms: total_ms,
-    })
+/// Write mono `f32` samples to a 16-bit PCM WAV file.
+pub fn write_wav_mono(path: &Path, samples: &[f32], sample_rate: u32) -> AppResult<()> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let channels: u16 = 1;
+    let bits: u16 = 16;
+    let byte_rate = sample_rate * channels as u32 * (bits as u32 / 8);
+    let block_align = channels * (bits / 8);
+    let data_len = (samples.len() as u32) * (bits as u32 / 8);
+
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for &s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+
+    let mut f = fs::File::create(path)?;
+    f.write_all(&out)?;
+    Ok(())
 }
 
 // cache helpers
@@ -238,7 +316,7 @@ pub fn get_trim(
     margin_ms: u64,
     force: bool,
 ) -> AppResult<TrimResult> {
-    let hash = file_hash(audio_path)?;
+    let hash = file_fingerprint(audio_path)?;
     let mut cache = load_cache(cache_path);
     if !force && let Some(r) = cache.entries.get(&hash) {
         return Ok(r.clone());
@@ -252,23 +330,90 @@ pub fn get_trim(
 /// Resolve the trim for an ayah using the full precedence chain:
 /// manual override → analysis cache → fresh analysis.
 ///
-/// Overrides are keyed by `"surah:ayah"` (written by `commands::calibrate_trim`)
-/// and always win, so manual calibration actually affects playback timing.
+/// Overrides are keyed by `"<reciter>:surah:ayah"` (or `"surah:ayah"` when the
+/// reciter id is empty, for backward compatibility) and always win, so manual
+/// calibration actually affects playback timing.
 pub fn resolve_trim(
     cache_path: &Path,
     overrides_path: &Path,
     audio_path: &Path,
+    reciter_id: &str,
     surah: u16,
     ayah: u16,
     threshold_db: f64,
     margin_ms: u64,
 ) -> AppResult<TrimResult> {
-    let key = format!("{surah}:{ayah}");
+    let key = override_key(reciter_id, surah, ayah);
     let overrides: TrimCache = load_cache(overrides_path);
     if let Some(r) = overrides.entries.get(&key) {
         return Ok(r.clone());
     }
     get_trim(cache_path, audio_path, surah, ayah, threshold_db, margin_ms, false)
+}
+
+/// Build the override key for a reciter-scoped ayah.
+pub fn override_key(reciter_id: &str, surah: u16, ayah: u16) -> String {
+    if reciter_id.is_empty() {
+        format!("{surah}:{ayah}")
+    } else {
+        format!("{reciter_id}:{surah}:{ayah}")
+    }
+}
+
+/// Load-once resolver for a batch of ayahs (e.g. one `play_range` call).
+///
+/// The overrides and analysis cache are read from disk exactly once when the
+/// resolver is created, reused for every ayah, and written back once via
+/// [`TrimResolver::save`]. This removes the previous O(n^2) behaviour where the
+/// whole JSON files were re-parsed for every single ayah.
+pub struct TrimResolver {
+    cache: TrimCache,
+    overrides: TrimCache,
+    cache_dirty: bool,
+}
+
+impl TrimResolver {
+    pub fn load(cache_path: &Path, overrides_path: &Path) -> Self {
+        Self {
+            cache: load_cache(cache_path),
+            overrides: load_cache(overrides_path),
+            cache_dirty: false,
+        }
+    }
+
+    /// Resolve the trim for one ayah using the precedence chain
+    /// manual override -> analysis cache -> fresh analysis.
+    pub fn resolve(
+        &mut self,
+        audio_path: &Path,
+        reciter_id: &str,
+        surah: u16,
+        ayah: u16,
+        threshold_db: f64,
+        margin_ms: u64,
+    ) -> AppResult<TrimResult> {
+        let key = override_key(reciter_id, surah, ayah);
+        if let Some(r) = self.overrides.entries.get(&key) {
+            return Ok(r.clone());
+        }
+        let fp = file_fingerprint(audio_path)?;
+        if let Some(r) = self.cache.entries.get(&fp) {
+            return Ok(r.clone());
+        }
+        let r = analyze_file(audio_path, surah, ayah, threshold_db, margin_ms)?;
+        self.cache.entries.insert(fp, r.clone());
+        self.cache_dirty = true;
+        Ok(r)
+    }
+
+    /// Persist the analysis cache if any new entry was added.
+    pub fn save(&mut self, cache_path: &Path) -> AppResult<()> {
+        if self.cache_dirty {
+            save_cache(cache_path, &self.cache)?;
+            self.cache_dirty = false;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -334,7 +479,7 @@ mod tests {
         save_cache(&overrides, &c).unwrap();
 
         // An override must be returned without touching the (invalid) audio file.
-        let r = resolve_trim(&cache, &overrides, &audio, 1, 1, -45.0, 100).unwrap();
+        let r = resolve_trim(&cache, &overrides, &audio, "", 1, 1, -45.0, 100).unwrap();
         assert_eq!(r.speech_start_ms, 10);
         assert_eq!(r.speech_end_ms, 20);
     }

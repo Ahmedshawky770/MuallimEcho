@@ -29,6 +29,10 @@ pub fn bookmarks_path() -> PathBuf {
     app_data_dir().join("bookmarks.json")
 }
 
+pub fn reciters_path() -> PathBuf {
+    app_data_dir().join("reciters.json")
+}
+
 pub fn trim_cache_path() -> PathBuf {
     cache_dir().join("trim_cache.json")
 }
@@ -96,7 +100,7 @@ pub fn load_json<T: for<'de> Deserialize<'de> + Default>(path: &PathBuf) -> T {
     }
 }
 
-pub fn save_json<T: Serialize>(path: &PathBuf, v: &T) -> AppResult<()> {
+pub fn save_json<T: Serialize + ?Sized>(path: &PathBuf, v: &T) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

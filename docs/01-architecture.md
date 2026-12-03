@@ -29,7 +29,7 @@ flowchart TB
             An["analyzer.rs (sync, inline)"]
         end
     end
-    FS[("App-data dir<br/>settings/progress/audio/cache")]
+    FS[("App-data dir<br/>settings/audio/cache")]
     NET["everyayah.com"]
     DEV[["Audio device"]]
 
@@ -55,11 +55,11 @@ flowchart TB
 | `lib.rs` | Registers plugins, builds `AppState`, wires 23 commands | all modules |
 | `state.rs` | `AppState` (locks) + lazy player spawn + Quran text load | player, quran_data, storage, timeline |
 | `error.rs` | `AppError` enum, `Serialize` to string, `AppResult<T>` | serde, thiserror |
-| `storage.rs` | Path helpers, `load_json`/`save_json`, `Progress`, `Bookmark` | serde, dirs |
+| `storage.rs` | Path helpers, `load_json`/`save_json`, `Bookmark` | serde, dirs |
 | `quran_data.rs` | `SURAHS[114]`, `QuranText` loader, `ayah_text`, `surah_info` | serde |
-| `timeline.rs` | **Pure** `Settings`, `Cycle`, `build_cycles`, `silence_duration` | serde |
+| `timeline.rs` | **Pure** `Settings`, `silence_duration`, `ayah_sequence` | serde |
 | `player.rs` | Audio thread, `Cmd` channel, `CycleSource`, event emission | rodio, timeline |
-| `analyzer.rs` | Decode + RMS trim detection + hash cache | symphonia, sha2 |
+| `analyzer.rs` | Streaming decode + RMS trim detection + fingerprint cache | symphonia |
 | `downloader.rs` | URL/path scheme, retries, progress, prefetch | reqwest, tokio |
 | `commands.rs` | All `#[tauri::command]` endpoints (the IPC contract) | everything |
 
@@ -91,20 +91,20 @@ Key design points (all verified in source):
 
 ## The IPC contract at a glance
 
-19 commands are registered in `lib.rs`:
+17 commands are registered in `lib.rs`:
 
 ```
 get_surahs, get_ayah_text, get_settings, set_settings,
 play_range, pause, resume, stop,
-get_progress, save_progress, get_bookmarks, add_bookmark,
+get_bookmarks, add_bookmark,
 download_surah, download_all, delete_audio, storage_size,
-analyze_surah, calibrate_trim, get_trim
+calibrate_trim, get_trim
 ```
 
 6 event names are emitted by the backend:
 
 ```
-ayah_start, ayah_end, silence_start, playback_finished, player_error, download_progress
+ayah_start, silence_start, playback_preparing, playback_finished, player_error, download_progress
 ```
 
 Full signatures and payloads: [06-commands-events.md](06-commands-events.md).
@@ -129,12 +129,12 @@ sequenceDiagram
         C->>A: get_trim() (cached by file hash)
         A-->>C: TrimResult(start,end,dur)
     end
-    C->>C: timeline::build_cycles(durations, settings)
+    C->>C: timeline::silence_duration(d, settings) per ayah
     C->>D: prefetch(next 3 ayahs)
-    C->>P: send Cmd::PlayPlan{cycles, audio_paths, range_repeat, volume}
-    P->>O: append CycleSource per cycle, play
+    C->>P: send Cmd::PlaySequence{range_repeat, volume, generation}
+    P->>O: append CycleSource per ayah, play
     P-->>U: emit ayah_start (listen)
-    P-->>U: emit ayah_end + silence_start (repeat)
+    P-->>U: emit silence_start (repeat)
     P-->>U: emit playback_finished (end)
 ```
 

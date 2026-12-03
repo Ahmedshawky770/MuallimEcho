@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter};
 
@@ -72,7 +72,7 @@ pub async fn ensure_downloaded(
     is_downloaded(reciter_id, surah, ayah)
 }
 
-pub async fn download_file(url: &str, dest: &PathBuf) -> Result<(), AppError> {
+pub async fn download_file(url: &str, dest: &Path) -> Result<(), AppError> {
     if let Some(parent) = dest.parent() {
         tokio::task::spawn_blocking({
             let parent = parent.to_path_buf();
@@ -98,7 +98,7 @@ pub async fn download_file(url: &str, dest: &PathBuf) -> Result<(), AppError> {
     }
 }
 
-async fn try_download(url: &str, dest: &PathBuf) -> Result<(), AppError> {
+async fn try_download(url: &str, dest: &Path) -> Result<(), AppError> {
     let resp = client().get(url).send().await?;
     if !resp.status().is_success() {
         return Err(AppError::Other(format!("http {}", resp.status())));
@@ -107,11 +107,33 @@ async fn try_download(url: &str, dest: &PathBuf) -> Result<(), AppError> {
     if bytes.len() < 1000 {
         return Err(AppError::Other("file too small".into()));
     }
-    // Write off the async runtime thread so a large file cannot block an executor.
-    let dest = dest.clone();
-    tokio::task::spawn_blocking(move || std::fs::write(&dest, &bytes))
-        .await
-        .map_err(|e| AppError::Other(e.to_string()))??;
+    // Write to a unique temp file then atomically rename, so an interrupted or
+    // concurrent download can never leave a half-written file at `dest` that
+    // `is_downloaded` would later accept and try to play.
+    let dest = dest.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let parent = dest
+            .parent()
+            .ok_or_else(|| AppError::Other("missing parent dir".into()))?;
+        std::fs::create_dir_all(parent)?;
+        let tmp = parent.join(format!(
+            ".{}.dl{}",
+            dest.file_name()
+                .and_then(|f| f.to_str())
+                .unwrap_or("audio"),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&tmp, &bytes)?;
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| AppError::Other(e.to_string()))??;
     Ok(())
 }
 
@@ -181,7 +203,7 @@ pub fn prefetch(reciter_id: &str, surah: u16, start_ayah: u16, ayah_count: u16, 
         return;
     }
     for i in 0..count {
-        let ayah = start_ayah.saturating_add(i as u16);
+        let ayah = start_ayah.saturating_add(i);
         if ayah == 0 || ayah > ayah_count {
             break;
         }

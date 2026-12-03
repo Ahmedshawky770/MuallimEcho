@@ -83,6 +83,35 @@ mod tests {
     }
 
     #[test]
+    fn percent_mode_disabled_uses_fixed_extra() {
+        // When percent mode is off, extra_percent/floor must be ignored and the
+        // fixed extra_seconds used instead (the mode the UI toggle switches).
+        let s = Settings {
+            extra_mode_percent: false,
+            extra_seconds: 2.0,
+            extra_percent: 0.9,
+            extra_min_floor: 5.0,
+            silent_gap_multiplier: 1.0,
+            ..Default::default()
+        };
+        // silence = 1*4 + 2 = 6 (percent fields ignored)
+        assert!((silence_duration(4.0, &s) - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn percent_mode_floor_dominates_small_ayah() {
+        let s = Settings {
+            extra_mode_percent: true,
+            extra_percent: 0.2,
+            extra_min_floor: 1.5,
+            silent_gap_multiplier: 0.5,
+            ..Default::default()
+        };
+        // d=2 -> 0.4, floor 1.5 -> 1.5; silence = 0.5*2 + 1.5 = 2.5
+        assert!((silence_duration(2.0, &s) - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
     fn multiplier() {
         let mut s = Settings::default();
         s.silent_gap_multiplier = 1.5;

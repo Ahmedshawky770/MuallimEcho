@@ -18,7 +18,6 @@ ayah so the learner can repeat (echo) the verse — hence "Echo".
 | Capability | Status | Where |
 |------------|--------|-------|
 | Select a surah and ayah range, then play | ✅ | `App.tsx`, `commands::play_range` |
-| Per-ayah repeat count | ✅ | `timeline::Settings.repeat_ayah` |
 | Configurable silent gap (multiplier + extra) | ✅ | `timeline::silence_duration` |
 | Optional Basmala before a surah | ✅ | `commands::play_range` (prepends 1:1) |
 | Live ayah text display (Uthmani) | ✅ | `get_ayah_text` + `ayah_start` event |
@@ -26,7 +25,6 @@ ayah so the learner can repeat (echo) the verse — hence "Echo".
 | Auto-trim silence from audio (RMS) | ✅ | `analyzer.rs` |
 | Manual trim calibration UI | ✅ overrides applied via `resolve_trim` | `calibrate_trim`, `analyzer::resolve_trim`, `App.tsx` |
 | Download a surah / all surahs | ✅ | `downloader.rs`, `App.tsx` (download section) |
-| Playback progress persistence | ✅ | `storage::Progress` |
 | Bookmarks | ✅ commands + UI | `commands::{get,add}_bookmark`, `App.tsx` |
 | Storage size / delete audio | ✅ commands + UI | `storage_size`, `delete_audio`, `App.tsx` |
 | Transport (prev / next / restart) | ✅ frontend re-issues `play_range` | `App.tsx` |
@@ -43,9 +41,8 @@ ayah so the learner can repeat (echo) the verse — hence "Echo".
 - **reqwest 0.13** + **tokio 1** — async HTTP downloads.
 - **serde / serde_json** — (de)serialization and JSON persistence.
 - **thiserror 2** — error type.
-- **sha2 0.11** + **hex 0.4** — file hashing for the trim cache key.
 - **dirs 6** — OS app-data directory resolution.
-- Plugins: `tauri-plugin-log`, `-fs`, `-dialog`, `-opener`.
+- Plugins: `tauri-plugin-log`, `tauri-plugin-dialog`.
 
 **Frontend (TypeScript / React, `src/`)**
 
@@ -60,7 +57,7 @@ ayah so the learner can repeat (echo) the verse — hence "Echo".
 |-------|--------|-------|
 | Audio | `https://everyayah.com/data/Husary_Muallim_128kbps/SSSAAA.mp3` | 128 kbps MP3, per-ayah files |
 | Quran text | `src-tauri/resources/quran_uthmani.json` (Tanzil Uthmani) | ~1.5 MB, 114 surahs |
-| Fonts | `resources/fonts/Amiri-Regular.ttf`, `IBMPlexSansArabic-Regular.ttf` | Bundled via `tauri.conf.json` |
+| Fonts | `public/fonts/Amiri-Regular.ttf`, `IBMPlexSansArabic-Regular.ttf` | Served from `public/`, copied to `dist/` |
 
 ## Repository layout
 
@@ -85,16 +82,15 @@ MuallimEcho/
 │   ├── .cargo/config.toml      # Linux linker + pkg-config path
 │   ├── capabilities/default.json
 │   ├── resources/
-│   │   ├── quran_uthmani.json  # Quran text
-│   │   └── fonts/              # Bundled fonts
+│   │   └── quran_uthmani.json  # Quran text
 │   └── src/
 │       ├── main.rs             # Entry -> lib::run()
 │       ├── lib.rs              # App builder, plugins, invoke_handler
 │       ├── state.rs            # AppState (shared, locks)
 │       ├── error.rs            # AppError (thiserror) + Serialize
-│       ├── storage.rs          # Paths + JSON persistence + Progress/Bookmark
+│       ├── storage.rs          # Paths + JSON persistence + Bookmark
 │       ├── quran_data.rs       # 114 SurahInfo + Quran text loader
-│       ├── timeline.rs         # Pure cycle math + Settings
+│       ├── timeline.rs         # Pure timing math + Settings
 │       ├── player.rs           # Audio thread, CycleSource, events
 │       ├── analyzer.rs         # Trim detection + cache
 │       ├── downloader.rs       # HTTP download, retries, progress, prefetch

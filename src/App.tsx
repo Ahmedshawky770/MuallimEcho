@@ -31,6 +31,8 @@ export default function App() {
   const [surah, setSurah] = useState(1);
   const [from, setFrom] = useState(1);
   const [to, setTo] = useState(7);
+  const [rangeRepeat, setRangeRepeat] = useState(1);
+  const [volume, setVolume] = useState(1.0);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [phase, setPhase] = useState("idle");
   const [prep, setPrep] = useState<{ prepared: number; total: number } | null>(null);
@@ -94,32 +96,42 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // `cancelled` guards against React 19 StrictMode's mount→unmount→mount in
+    // dev: a subscription that resolves after cleanup is torn down immediately
+    // instead of leaking (which previously caused duplicate events in dev).
+    let cancelled = false;
     const unsubs: Array<() => void> = [];
+    const track = (p: Promise<() => void>) => {
+      p.then((u) => (cancelled ? u() : unsubs.push(u))).catch(() => {});
+    };
     const loadText = (surah: number, ayah: number) => {
       if (!showTextRef.current) return;
       invoke<string | null>("get_ayah_text", { surah, ayah })
         .then((txt) => setText(txt ?? ""))
         .catch(() => {});
     };
-    listen<AyahEvent>("ayah_start", (e) => {
+    track(listen<AyahEvent>("ayah_start", (e) => {
       setCurrent({ surah: e.payload.surah, ayah: e.payload.ayah });
       setPhase("listen");
       loadText(e.payload.surah, e.payload.ayah);
-    }).then((u) => unsubs.push(u));
-    listen<PreparingEvent>("playback_preparing", (e) => {
+    }));
+    track(listen<PreparingEvent>("playback_preparing", (e) => {
       setPrep({ prepared: e.payload.prepared, total: e.payload.total });
-    }).then((u) => unsubs.push(u));
-    listen<AyahEvent>("silence_start", (e) => {
+    }));
+    track(listen<AyahEvent>("silence_start", (e) => {
       setPhase("repeat");
       loadText(e.payload.surah, e.payload.ayah);
-    }).then((u) => unsubs.push(u));
-    listen("playback_finished", () => setPhase("finished")).then((u) => unsubs.push(u));
-    listen<string>("player_error", (e) => setError(e.payload)).then((u) => unsubs.push(u));
-    listen<DownloadProgress>("download_progress", (e) => {
+    }));
+    track(listen("playback_finished", () => setPhase("finished")));
+    track(listen<string>("player_error", (e) => setError(e.payload)));
+    track(listen<DownloadProgress>("download_progress", (e) => {
       const p = e.payload;
       setDownloadStatus(`${t(langRef.current, "downloading")} ${p.surah}:${p.ayah} (${p.done}/${p.total})`);
-    }).then((u) => unsubs.push(u));
-    return () => unsubs.forEach((u) => u());
+    }));
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
   }, []);
 
   useEffect(() => {
@@ -155,7 +167,7 @@ export default function App() {
     setError("");
     setPrep({ prepared: 0, total: 0 });
     setPhase("preparing");
-    invoke("play_range", { req: { surah: s, from: f, to: tt, range_repeat: 1, volume: 1.0, reciter_id: reciterId } })
+    invoke("play_range", { req: { surah: s, from: f, to: tt, range_repeat: rangeRepeat, volume, reciter_id: reciterId } })
       .catch((e) => setError(String(e)));
   };
 
@@ -186,6 +198,13 @@ export default function App() {
   const saveSettings = (next: Settings) => {
     setSettings(next);
     invoke("set_settings", { settings: next }).catch((e) => setError(String(e)));
+  };
+
+  const changeVolume = (v: number) => {
+    setVolume(v);
+    // Apply live so a change during playback takes effect immediately instead of
+    // only on the next PlaySequence.
+    invoke("set_volume", { volume: v }).catch((e) => setError(String(e)));
   };
 
   const saveTiming = () => {
@@ -477,6 +496,32 @@ export default function App() {
           min={0}
           onCommit={(v) => settings && saveSettings({ ...settings, extra_seconds: v })}
         />
+        <label>
+          <input
+            type="checkbox"
+            checked={settings?.extra_mode_percent ?? false}
+            onChange={(e) => settings && saveSettings({ ...settings, extra_mode_percent: e.target.checked })}
+          />
+          {t(lang, "extraPercentMode")}
+        </label>
+        {(settings?.extra_mode_percent ?? false) && (
+          <>
+            <NumberField
+              label={t(lang, "extraPercent")}
+              value={settings?.extra_percent ?? 0.3}
+              step={0.05}
+              min={0}
+              onCommit={(v) => settings && saveSettings({ ...settings, extra_percent: v })}
+            />
+            <NumberField
+              label={t(lang, "extraMinFloor")}
+              value={settings?.extra_min_floor ?? 1}
+              step={0.5}
+              min={0}
+              onCommit={(v) => settings && saveSettings({ ...settings, extra_min_floor: v })}
+            />
+          </>
+        )}
         <NumberField
           label={t(lang, "gapMultiplier")}
           value={settings?.silent_gap_multiplier ?? 1}
@@ -484,6 +529,22 @@ export default function App() {
           min={0}
           max={3}
           onCommit={(v) => settings && saveSettings({ ...settings, silent_gap_multiplier: v })}
+        />
+        <NumberField
+          label={t(lang, "repeatCount")}
+          value={rangeRepeat}
+          step={1}
+          min={0}
+          max={100}
+          onCommit={setRangeRepeat}
+        />
+        <NumberField
+          label={t(lang, "volume")}
+          value={volume}
+          step={0.1}
+          min={0}
+          max={1}
+          onCommit={changeVolume}
         />
         <label>
           <input type="checkbox" checked={settings?.play_basmala ?? true}

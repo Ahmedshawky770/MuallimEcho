@@ -21,10 +21,6 @@ pub fn settings_path() -> PathBuf {
     app_data_dir().join("settings.json")
 }
 
-pub fn progress_path() -> PathBuf {
-    app_data_dir().join("progress.json")
-}
-
 pub fn bookmarks_path() -> PathBuf {
     app_data_dir().join("bookmarks.json")
 }
@@ -46,15 +42,6 @@ pub fn ensure_dirs() -> AppResult<()> {
     fs::create_dir_all(audio_dir())?;
     fs::create_dir_all(cache_dir())?;
     Ok(())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct Progress {
-    pub last_surah: Option<u16>,
-    pub last_ayah: Option<u16>,
-    pub ayahs_repeated_today: u32,
-    pub streak_days: u32,
-    pub last_active_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -5,7 +5,7 @@
 | Component | Version / requirement | Source |
 |-----------|----------------------|--------|
 | Rust | edition 2024, `rust-version = "1.90"` | `Cargo.toml` |
-| Node | 20 (CI) | `build.yml` |
+| Node | 22 (CI) | `build.yml` |
 | Tauri | 2.x | `Cargo.toml`, `package.json` |
 | Frontend | React 19, Vite 8, TypeScript ~7 | `package.json` |
 
@@ -43,26 +43,27 @@ cargo build --release
 
 **Full native app (Tauri)**
 ```bash
-npm run tauri build     # bundles all targets
+npx tauri build     # bundles all targets
 # or
-cargo tauri dev         # dev mode (launches Vite + app)
+cargo tauri dev     # dev mode (launches Vite + app)
 ```
 
-> `npm run tauri ...` works because `@tauri-apps/cli` is a dependency; the
-> `tauri` binary is resolved from `node_modules/.bin`.
+> `npx tauri ...` (equivalently `cargo tauri ...`) works because
+> `@tauri-apps/cli` is a devDependency; the `tauri` binary is resolved from
+> `node_modules/.bin`. There is intentionally **no** `npm run tauri` script.
 
 ## What `tauri.conf.json` controls
 
 | Field | Value |
 |-------|-------|
 | `productName` | `Muallim Echo` |
-| `identifier` | `com.muallimecho.app` |
+| `identifier` | `com.muallimecho.desktop` |
 | `frontendDist` | `../dist` |
 | `devUrl` | `http://localhost:5173` |
 | `beforeDevCommand` | `npm run dev` |
 | `beforeBuildCommand` | `npm run build` |
 | Window | 1100×760, resizable, not fullscreen |
-| `bundle.resources` | `resources/quran_uthmani.json`, `resources/fonts` |
+| `bundle.resources` | `resources/quran_uthmani.json` |
 | `bundle.targets` | `all` |
 
 ### CSP (verbatim)
@@ -94,14 +95,18 @@ flowchart LR
 flowchart TD
     T[push to main / manual] --> M["matrix: ubuntu, windows, macos"]
     M --> S1[checkout]
-    S1 --> S2[setup-node 20]
+    S1 --> S2[setup-node 22]
     S2 --> S3[dtolnay/rust-toolchain stable]
-    S3 --> S4[npm ci]
-    S4 --> S5[npm run tauri build]
+    S3 --> S3b[install Linux Tauri deps (ubuntu only)]
+    S3b --> S4[npm ci]
+    S4 --> S5[npm test]
+    S5 --> S6[npx tauri build]
 ```
 
 Builds run on all three desktop OSes on every push to `main` and on manual
-dispatch.
+dispatch. The Ubuntu job installs the Tauri system libraries
+(`libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, `patchelf`,
+`libssl-dev`, `build-essential`) before building.
 
 ## TypeScript project layout
 
@@ -123,6 +128,7 @@ custom-protocol = ["tauri/custom-protocol"]
 ## Dependency hygiene
 
 The manifest was cleaned: `anyhow`, `tracing`, `tracing-subscriber`,
-`futures-util`, `bytes`, `url`, `rusqlite`, and the unused
-`tauri-plugin-shell` / `-fs` / `-dialog` / `-opener` plugins were removed.
-Remaining dependencies are all referenced in `src/`.
+`futures-util`, `bytes`, `url`, `rusqlite`, `sha2`, `hex`, and the unused
+`tauri-plugin-shell` / `-fs` / `-opener` plugins were removed. Only
+`tauri-plugin-log` and `tauri-plugin-dialog` remain. Remaining dependencies are
+all referenced in `src/`.

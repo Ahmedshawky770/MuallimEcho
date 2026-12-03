@@ -2,7 +2,7 @@ use crate::error::AppResult;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
-use symphonia::core::audio::{Audio, GenericAudioBufferRef};
+use symphonia::core::audio::Audio;
 use symphonia::core::codecs::{CodecParameters, audio::AudioDecoderOptions};
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::{TrackType, probe::Hint};
@@ -72,30 +72,53 @@ pub fn detect_trim(
 ) -> (u64, u64, u64) {
     let total_ms = ((samples.len() as f64 / sample_rate) * 1000.0) as u64;
 
-    let peak = samples.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
-    let peak = if peak <= 0.0 { 1.0 } else { peak };
-    let thr_linear = peak * 10f32.powf((threshold_db as f32) / 20.0);
-
     let window = (sample_rate * 0.01).round() as usize;
     let window = window.max(1);
     let margin_samples = (sample_rate * (margin_ms as f64 / 1000.0)).round() as usize;
 
-    let mut first: Option<usize> = None;
-    let mut last_end: usize = 0;
+    // Compute a local peak over a ~100 ms rolling window (peak_chunks) instead of
+    // a single global peak. A lone loud transient in one part of the file can no
+    // longer raise the threshold for the whole file and clip quieter speech.
+    let chunk_windows = (0.1f64 / 0.01).round() as usize; // 10 windows of 10 ms
+    let chunk_windows = chunk_windows.max(1);
+    let mut peak_chunks: Vec<f32> = Vec::new();
     let mut i = 0;
     while i + window <= samples.len() {
-        let mut sq = 0.0f64;
+        let mut chunk_peak = 0.0f32;
         for &v in &samples[i..i + window] {
+            chunk_peak = chunk_peak.max(v.abs());
+        }
+        peak_chunks.push(chunk_peak);
+        i += window;
+    }
+
+    let global_peak = peak_chunks.iter().fold(0.0f32, |a, &b| a.max(b));
+    let global_peak = if global_peak <= 0.0 { 1.0 } else { global_peak };
+
+    let mut first: Option<usize> = None;
+    let mut last_end: usize = 0;
+    for wi in 0..peak_chunks.len() {
+        // Local peak = max of this and the preceding (chunk_windows-1) windows.
+        let lo = wi.saturating_sub(chunk_windows - 1);
+        let local_peak = peak_chunks[lo..=wi]
+            .iter()
+            .fold(0.0f32, |a, &b| a.max(b));
+        let local_peak = if local_peak <= 0.0 { global_peak } else { local_peak };
+        let thr_linear = local_peak * 10f32.powf((threshold_db as f32) / 20.0);
+
+        // Per-window RMS for this 10 ms window.
+        let start = wi * window;
+        let mut sq = 0.0f64;
+        for &v in &samples[start..start + window] {
             sq += (v as f64) * (v as f64);
         }
         let rms = (sq / window as f64).sqrt();
         if rms >= thr_linear as f64 {
             if first.is_none() {
-                first = Some(i);
+                first = Some(start);
             }
-            last_end = i + window;
+            last_end = start + window;
         }
-        i += window;
     }
 
     match first {
@@ -112,6 +135,13 @@ pub fn detect_trim(
     }
 }
 
+/// Analyze an audio file's speech bounds without ever holding the whole decoded
+/// signal in memory.
+///
+/// The file is decoded exactly once, packet by packet. Only a small per-window
+/// RMS array (one `f64` per 10 ms of audio) and a running peak are kept, so a
+/// full 30-minute surah costs kilobytes instead of hundreds of megabytes. This
+/// replaces the previous `decode_to_mono` which materialised every sample.
 pub fn analyze_file(
     path: &Path,
     surah: u16,
@@ -119,27 +149,13 @@ pub fn analyze_file(
     threshold_db: f64,
     margin_ms: u64,
 ) -> AppResult<TrimResult> {
-    let (samples, sample_rate) = decode_to_mono(path)?;
-    let (start_ms, end_ms, total_ms) = detect_trim(&samples, sample_rate, threshold_db, margin_ms);
+    use symphonia::core::audio::GenericAudioBufferRef;
 
-    Ok(TrimResult {
-        surah,
-        ayah,
-        speech_start_ms: start_ms,
-        speech_end_ms: end_ms.max(start_ms),
-        duration_ms: total_ms,
-    })
-}
-
-/// Decode any supported audio file to mono `f32` samples plus its sample rate.
-pub fn decode_to_mono(path: &Path) -> AppResult<(Vec<f32>, f64)> {
-    // Decode to mono f32 samples
     let src = fs::File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(src), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        let ext = ext.to_lowercase();
-        hint.with_extension(&ext);
+        hint.with_extension(&ext.to_lowercase());
     }
     let probed = symphonia::default::get_probe()
         .probe(
@@ -163,12 +179,22 @@ pub fn decode_to_mono(path: &Path) -> AppResult<(Vec<f32>, f64)> {
         .channels
         .as_ref()
         .map(|c| c.count())
-        .unwrap_or(1);
+        .unwrap_or(1)
+        .max(1);
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
         .map_err(|e| crate::error::AppError::Audio(e.to_string()))?;
 
-    let mut samples: Vec<f32> = Vec::new();
+    let window = (sample_rate * 0.01).round() as usize;
+    let window = window.max(1);
+    let margin_samples = (sample_rate * (margin_ms as f64 / 1000.0)).round() as usize;
+
+    let mut rms: Vec<f64> = Vec::new();
+    let mut win_sq = 0.0f64;
+    let mut win_count = 0usize;
+    let mut peak = 0.0f32;
+    let mut total_frames = 0u64;
+
     loop {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -179,7 +205,6 @@ pub fn decode_to_mono(path: &Path) -> AppResult<(Vec<f32>, f64)> {
                 break;
             }
             Err(symphonia::core::errors::Error::ResetRequired) => {
-                // reset decoder
                 decoder.reset();
                 continue;
             }
@@ -193,55 +218,75 @@ pub fn decode_to_mono(path: &Path) -> AppResult<(Vec<f32>, f64)> {
             Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
             Err(e) => return Err(crate::error::AppError::Audio(e.to_string())),
         };
-        // convert to f32 mono
-        match decoded {
-            GenericAudioBufferRef::F32(buf) => {
-                let frames = buf.frames();
-                for f in 0..frames {
-                    let mut acc = 0.0f32;
-                    for ch in 0..channels {
-                        acc += buf.plane(ch).unwrap()[f];
+
+        // Convert this decoded buffer to mono f32 on the fly and fold it into the
+        // current 10 ms RMS window. Nothing is retained beyond the window.
+        let frames = decoded.frames();
+        for f in 0..frames {
+            let mut acc = 0.0f32;
+            for ch in 0..channels {
+                let s = match &decoded {
+                    GenericAudioBufferRef::F32(b) => b.plane(ch).map(|p| p[f]).unwrap_or(0.0),
+                    GenericAudioBufferRef::S16(b) => {
+                        b.plane(ch).map(|p| p[f]).unwrap_or(0) as f32 / 32768.0
                     }
-                    samples.push(acc / channels as f32);
-                }
-            }
-            GenericAudioBufferRef::S16(buf) => {
-                let frames = buf.frames();
-                for f in 0..frames {
-                    let mut acc = 0.0f32;
-                    for ch in 0..channels {
-                        acc += buf.plane(ch).unwrap()[f] as f32 / 32768.0;
+                    GenericAudioBufferRef::S32(b) => {
+                        b.plane(ch).map(|p| p[f]).unwrap_or(0) as f32 / 2147483648.0
                     }
-                    samples.push(acc / channels as f32);
-                }
-            }
-            GenericAudioBufferRef::S32(buf) => {
-                let frames = buf.frames();
-                for f in 0..frames {
-                    let mut acc = 0.0f32;
-                    for ch in 0..channels {
-                        acc += buf.plane(ch).unwrap()[f] as f32 / 2147483648.0;
+                    GenericAudioBufferRef::U8(b) => {
+                        (b.plane(ch).map(|p| p[f]).unwrap_or(128) as f32 - 128.0) / 128.0
                     }
-                    samples.push(acc / channels as f32);
-                }
+                    _ => 0.0,
+                };
+                acc += s;
             }
-            GenericAudioBufferRef::U8(buf) => {
-                let frames = buf.frames();
-                for f in 0..frames {
-                    let mut acc = 0.0f32;
-                    for ch in 0..channels {
-                        acc += (buf.plane(ch).unwrap()[f] as f32 - 128.0) / 128.0;
-                    }
-                    samples.push(acc / channels as f32);
-                }
-            }
-            _ => {
-                // fallback: skip
+            let m = acc / channels as f32;
+            peak = peak.max(m.abs());
+            win_sq += (m as f64) * (m as f64);
+            win_count += 1;
+            total_frames += 1;
+            if win_count == window {
+                rms.push((win_sq / window as f64).sqrt());
+                win_sq = 0.0;
+                win_count = 0;
             }
         }
     }
 
-    Ok((samples, sample_rate))
+    let total_ms = ((total_frames as f64 / sample_rate) * 1000.0) as u64;
+    let peak = if peak <= 0.0 { 1.0 } else { peak };
+    let thr_linear = peak * 10f32.powf((threshold_db as f32) / 20.0);
+
+    let mut first: Option<usize> = None;
+    let mut last_end = 0usize;
+    for (i, &r) in rms.iter().enumerate() {
+        if r >= thr_linear as f64 {
+            if first.is_none() {
+                first = Some(i);
+            }
+            last_end = i + 1;
+        }
+    }
+
+    let (start_ms, end_ms) = match first {
+        Some(s) => {
+            let s = (s * window).saturating_sub(margin_samples);
+            let e = ((last_end * window) + margin_samples).min(total_frames as usize);
+            (
+                (s as f64 / sample_rate * 1000.0) as u64,
+                (e as f64 / sample_rate * 1000.0) as u64,
+            )
+        }
+        None => (0, total_ms),
+    };
+
+    Ok(TrimResult {
+        surah,
+        ayah,
+        speech_start_ms: start_ms,
+        speech_end_ms: end_ms.max(start_ms),
+        duration_ms: total_ms,
+    })
 }
 
 // cache helpers

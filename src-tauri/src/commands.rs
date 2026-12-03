@@ -1,6 +1,4 @@
-use crate::analyzer::{
-    TrimResolver, TrimResult, get_trim as analyze_get_trim, resolve_trim,
-};
+use crate::analyzer::{TrimResolver, TrimResult, resolve_trim};
 use crate::downloader;
 use crate::error::AppResult;
 use crate::library::{self, ImportResult, Reciter};
@@ -117,37 +115,6 @@ pub struct PreparingEvent {
     pub total: u32,
 }
 
-/// Days since the Unix epoch (local calendar day), used for the streak counter.
-fn today_days() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() / 86_400)
-        .unwrap_or(0)
-}
-
-/// Persist the last-played position and update the daily/streak counters.
-fn record_progress(surah: u16, ayah: u16) {
-    let mut prog: storage::Progress = storage::load_json(&storage::progress_path());
-    prog.last_surah = Some(surah);
-    prog.last_ayah = Some(ayah);
-
-    let today = today_days();
-    let last = prog
-        .last_active_date
-        .as_deref()
-        .and_then(|s| s.parse::<u64>().ok());
-    if last != Some(today) {
-        prog.streak_days = match last {
-            Some(y) if y + 1 == today => prog.streak_days.saturating_add(1),
-            _ => 1,
-        };
-        prog.last_active_date = Some(today.to_string());
-        prog.ayahs_repeated_today = 0;
-    }
-    prog.ayahs_repeated_today = prog.ayahs_repeated_today.saturating_add(1);
-    let _ = storage::save_json(&storage::progress_path(), &prog);
-}
-
 #[tauri::command]
 pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppResult<()> {
     let settings = *state.settings.read().unwrap_or_else(|e| e.into_inner());
@@ -182,8 +149,9 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
     // Whole-surah file with a timing map: play per ayah using the JSON timings.
     // The requested `from..to` range (and basmala) is honoured by intersecting the
     // sequence with the timing map instead of playing the whole surah blindly.
-    if library::has_timing(&reciter_id, req.surah) {
-        if let Some(timing) = library::load_timing(&reciter_id, req.surah) {
+    if library::has_timing(&reciter_id, req.surah)
+        && let Some(timing) = library::load_timing(&reciter_id, req.surah)
+    {
             let play: Vec<(u16, u16)> = seq
                 .iter()
                 .cloned()
@@ -212,10 +180,8 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
                 prepare_timed_and_stream(app, prep_tx, rid, timing, play, settings, generation)
                     .await;
             });
-            record_progress(req.surah, req.from);
             return Ok(());
         }
-    }
 
     // Whole-surah file imported as `NNN.mp3`: play it as a single item.
     if library::has_full(&reciter_id, req.surah) {
@@ -253,7 +219,6 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
             )
             .await;
         });
-        record_progress(req.surah, req.from);
         return Ok(());
     }
 
@@ -296,8 +261,6 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
         .await;
     });
 
-    // save progress
-    record_progress(req.surah, req.from);
     Ok(())
 }
 
@@ -339,7 +302,7 @@ async fn prepare_timed_and_stream(
         }
         prepared += 1;
         // Throttle UI updates: first, last, and every 10th ayah.
-        if prepared == 1 || prepared == total || prepared % 10 == 0 {
+        if prepared == 1 || prepared == total || prepared.is_multiple_of(10) {
             let _ = app.emit(
                 "playback_preparing",
                 PreparingEvent {
@@ -352,7 +315,6 @@ async fn prepare_timed_and_stream(
         }
     }
     let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
-    let _ = app.emit("playback_prepared", ());
 }
 
 /// Prepare and stream a single whole-surah audio file (`NNN.mp3`).
@@ -373,9 +335,16 @@ async fn prepare_full_and_stream(
     let mut resolver = TrimResolver::load(&cache_path, &overrides_path);
     let trim = match resolver.resolve(&path, &reciter_id, surah, 0, threshold, margin) {
         Ok(t) => t,
-        Err(_) => {
+        Err(e) => {
+            // Surface the failure instead of silently finishing: the user needs to
+            // know why a whole-surah file produced no playback.
+            let _ = app.emit(
+                "player_error",
+                format!(
+                    "could not analyze whole-surah file for reciter '{reciter_id}' surah {surah}: {e}"
+                ),
+            );
             let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
-            let _ = app.emit("playback_prepared", ());
             return;
         }
     };
@@ -409,7 +378,6 @@ async fn prepare_full_and_stream(
             total: 1,
         },
     );
-    let _ = app.emit("playback_prepared", ());
 }
 
 /// Download (with bounded concurrency) and trim-resolve every ayah in `seq`,
@@ -480,7 +448,6 @@ async fn prepare_and_stream(
 
     // Signal that no more ayahs are coming.
     let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
-    let _ = app.emit("playback_prepared", ());
 }
 
 /// Number of leading ayahs fetched in phase 1 before the rest stream in.
@@ -554,7 +521,7 @@ async fn prepare_group(
             return None; // player thread is gone
         }
         prepared += 1;
-        if prepared == 1 || prepared == total || prepared % 10 == 0 {
+        if prepared == 1 || prepared == total || prepared.is_multiple_of(10) {
             let _ = app.emit(
                 "playback_preparing",
                 PreparingEvent {
@@ -579,19 +546,15 @@ pub fn resume(state: State<AppState>) {
     crate::state::get_player(&state).send(crate::player::Cmd::Resume);
 }
 
+/// Apply a new output volume immediately, even mid-playback.
+#[tauri::command]
+pub fn set_volume(state: State<AppState>, volume: f32) {
+    crate::state::get_player(&state).send(crate::player::Cmd::SetVolume(volume));
+}
+
 #[tauri::command]
 pub fn stop(state: State<AppState>) {
     crate::state::get_player(&state).send(crate::player::Cmd::Stop);
-}
-
-#[tauri::command]
-pub fn get_progress() -> storage::Progress {
-    storage::load_json(&storage::progress_path())
-}
-
-#[tauri::command]
-pub fn save_progress(prog: storage::Progress) -> AppResult<()> {
-    storage::save_json(&storage::progress_path(), &prog)
 }
 
 #[derive(Serialize, Clone)]
@@ -647,46 +610,18 @@ pub async fn download_all(
 
 #[tauri::command]
 pub fn delete_audio() -> AppResult<()> {
-    storage::delete_audio()
+    storage::delete_audio()?;
+    // Keep the registry consistent: drop user reciters whose audio was removed.
+    library::clear_imported()
 }
 
 #[tauri::command]
-pub fn storage_size() -> u64 {
-    storage::storage_size_bytes()
-}
-
-#[tauri::command]
-pub async fn analyze_surah(
-    state: State<'_, AppState>,
-    surah: u16,
-    threshold_db: Option<f64>,
-    margin_ms: Option<u64>,
-    reciter_id: Option<String>,
-) -> AppResult<Vec<TrimResult>> {
-    let info = quran_data::surah_info(surah)
-        .ok_or_else(|| crate::error::AppError::NotFound("surah".into()))?;
-    let rid = reciter_id
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| library::BUILTIN_ID.to_string());
-    let thr = threshold_db.unwrap_or(*state.trim_threshold_db.read().unwrap_or_else(|e| e.into_inner()));
-    let mar = margin_ms.unwrap_or(*state.trim_margin_ms.read().unwrap_or_else(|e| e.into_inner()));
-    let ayah_count = info.ayah_count;
-    let cache_path = storage::trim_cache_path();
-    // Decoding every ayah is CPU-heavy; run it off the async runtime thread.
-    tokio::task::spawn_blocking(move || -> AppResult<Vec<TrimResult>> {
-        let mut out = Vec::new();
-        for ayah in 1..=ayah_count {
-            let path = downloader::audio_path(&rid, surah, ayah);
-            if !path.exists() {
-                continue;
-            }
-            let tr = analyze_get_trim(&cache_path, &path, surah, ayah, thr, mar, true)?;
-            out.push(tr);
-        }
-        Ok(out)
-    })
-    .await
-    .map_err(|e| crate::error::AppError::Other(e.to_string()))?
+pub async fn storage_size() -> u64 {
+    // Walk the audio tree off the main thread so a large library cannot block
+    // the UI thread.
+    tokio::task::spawn_blocking(storage::storage_size_bytes)
+        .await
+        .unwrap_or(0)
 }
 
 #[tauri::command]

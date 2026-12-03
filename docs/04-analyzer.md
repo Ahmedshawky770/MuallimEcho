@@ -3,7 +3,9 @@
 The analyzer finds where **speech actually starts and ends** inside an ayah MP3,
 so the player can skip leading/trailing silence and time the gap from the true
 speech duration. It uses **symphonia** to decode and a simple **RMS energy**
-detector.
+detector. Decoding is **single-pass and streaming**: only a small per-window RMS
+array is kept, so even a full 30-minute surah is analyzed in kilobytes of memory
+(no whole-file `Vec<f32>`).
 
 ## Public types
 
@@ -30,9 +32,9 @@ flowchart TD
     F -->|UnexpectedEof / None| G["stop"]
     F -->|other err| X[AppError::Audio]
     F -->|ok packet| H["decode -> GenericAudioBufferRef"]
-    H --> I["downmix to mono f32<br/>(F32/S16/S32/U8)"]
+    H --> I["downmix to mono f32 on the fly<br/>(F32/S16/S32/U8), fold into 10 ms RMS window"]
     I --> F
-    G --> J["detect_trim(samples, sample_rate, thr, margin)"]
+    G --> J["first/last window over threshold -> trim"]
     J --> K([TrimResult])
 ```
 
@@ -69,7 +71,7 @@ Key parameters:
 
 ```mermaid
 flowchart TD
-    A[get_trim cache_path,audio,surah,ayah,thr,margin,force] --> B["hash = SHA256(file bytes)"]
+    A[get_trim cache_path,audio,surah,ayah,thr,margin,force] --> B["fp = file_fingerprint(path)<br/>(path + len + mtime + first 64 KiB)"]
     B --> C["load TrimCache (JSON)"]
     C --> D{"!force && cache has hash?"}
     D -->|yes| E([return cached])
@@ -78,18 +80,19 @@ flowchart TD
     G --> H([return result])
 ```
 
-- Cache key = **SHA-256 of the file contents** (`file_hash`), so re-downloaded or
-  changed files get re-analyzed automatically.
-- `force=true` (used by `analyze_surah`) bypasses the cache and recomputes.
+- Cache key = a **fingerprint** of the file (path + length + mtime + a 64 KiB
+  header sample, hashed with `DefaultHasher`), so re-downloaded or changed files
+  get re-analyzed automatically without reading the whole file.
+- `force=true` bypasses the cache and recomputes (used by the batch `get_trim`
+  path).
 - Cache file: `cache/trim_cache.json`.
 
 ## Where it's used
 
 | Caller | `force` | Purpose |
 |--------|---------|---------|
-| `commands::play_range` | `false` | get (or compute) trim before building cycles |
+| `commands::play_range` | `false` | get (or compute) trim before building the cycle |
 | `commands::get_trim` | `false` | power the calibration screen |
-| `commands::analyze_surah` | `true` | batch (re)analyze a whole surah |
 
-If analysis fails, `play_range` falls back to a synthetic
-`TrimResult { start:0, end:1000, dur:1000 }` so playback still proceeds.
+If analysis fails for an ayah, `play_range` skips that ayah (it is not queued)
+rather than aborting the whole range.

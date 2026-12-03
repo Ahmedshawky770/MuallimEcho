@@ -12,18 +12,16 @@ LIBRARY_PATH=/tmp/kilo/lib cargo test   # LIBRARY_PATH only needed on this host 
 npm test
 ```
 
-## Rust inventory (14 tests, verified)
+## Rust inventory (15 tests, verified)
 
-### `timeline.rs` — 7 tests (the timing math)
+### `timeline.rs` — 5 tests (the timing math)
 
 | Test | Verifies |
 |------|----------|
 | `silence_default` | `silence(2.0) = 0.5·2 + 2 = 3.0` |
-| `cycle_total` | `cycle = silence(2.0) + 2.0 = 5.0` |
+| `repeat_equals_ayah_by_default` | default settings make repeat == listen (`silence(d)=d`) |
 | `percent_mode_floor` | percent mode with floor: `d=2→3`, `d=10→13` (multiplier 1.0) |
 | `multiplier` | `multiplier=1.5`: `silence(2.0)=5.0` |
-| `build_cycles_repeat` | `repeat_ayah=2` → 2 cycles, `repeat_index` 0/1, cycle=8.0 |
-| `total_ten_ayahs` | 10×2.5 s ayahs → total 57.5 s |
 | `sequence` | `ayah_sequence` normalizes reversed ranges |
 
 ### `analyzer.rs` — 3 tests
@@ -33,6 +31,14 @@ npm test
 | `detect_trim_synthetic` | synthetic 0.5-amplitude burst → start ≤ 20, end ≥ 80, total = 100 |
 | `cache_roundtrip` | `TrimCache` save→load preserves entries |
 | `resolve_trim_override_wins` | manual override is returned before any audio analysis |
+
+### `library.rs` — 3 tests
+
+| Test | Verifies |
+|------|----------|
+| `parse_import_names` | `SSSSSAAAA.mp3` / `NNN.mp3` name parsing |
+| `parse_timing_formats` | `ayahs` / `segments` / top-level array shapes |
+| `audio_path_scopes_by_reciter` | builtin vs imported audio path scoping |
 
 ### `downloader.rs` — 2 tests
 
@@ -61,9 +67,10 @@ npm test
 flowchart LR
     T[Modules] --> P[player.rs<br/>no unit tests]
     T --> C[commands.rs<br/>no unit tests]
-    T --> TL[timeline.rs<br/>7 tests ✅]
+    T --> TL[timeline.rs<br/>5 tests ✅]
     T --> A[analyzer.rs<br/>3 tests ✅]
     T --> D[downloader.rs<br/>2 tests ✅]
+    T --> L[library.rs<br/>3 tests ✅]
     T --> S[storage.rs<br/>2 tests ✅]
     T --> Q[quran_data.rs<br/>no unit tests]
     T --> ST[state.rs<br/>no unit tests]

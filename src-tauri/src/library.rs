@@ -134,13 +134,20 @@ pub fn folder_for(reciter_id: &str) -> String {
     String::new()
 }
 
+/// User-imported reciters saved in `reciters.json` (empty when none).
+///
+/// Only user reciters are persisted here; the built-in everyayah presets are
+/// resolved from the static [`PRESETS`] table and merged in by
+/// [`all_reciters`]. This keeps the presets read-only and prevents an import
+/// from ever overwriting/merging into one.
 pub fn load() -> Vec<Reciter> {
-    let v: Vec<Reciter> = storage::load_json(&storage::reciters_path());
-    if v.is_empty() {
-        default_reciters()
-    } else {
-        v
-    }
+    storage::load_json(&storage::reciters_path())
+}
+
+/// Remove all user-imported reciters from the registry (their audio is deleted
+/// separately). Presets are unaffected because they are not stored here.
+pub fn clear_imported() -> AppResult<()> {
+    save(&[])
 }
 
 pub fn save(list: &[Reciter]) -> AppResult<()> {
@@ -225,18 +232,23 @@ pub fn parse_timing_json(s: &str) -> Option<Timing> {
     let v: serde_json::Value = serde_json::from_str(s).ok()?;
     let surah = v.get("surah").and_then(|x| x.as_u64()).unwrap_or(0) as u16;
 
-    let arr = if let Some(a) = v.get("ayahs").and_then(|a| a.as_array()) {
-        a.clone()
+    // Borrow the array from `v` instead of cloning it.
+    let empty: Vec<serde_json::Value> = Vec::new();
+    let arr: &Vec<serde_json::Value> = if let Some(a) = v.get("ayahs").and_then(|a| a.as_array()) {
+        a
     } else if let Some(a) = v.get("segments").and_then(|a| a.as_array()) {
-        a.clone()
+        a
     } else if v.is_array() {
-        v.as_array().cloned().unwrap_or_default()
+        v.as_array().unwrap_or(&empty)
     } else {
         return None;
     };
 
+    // Cap the number of rows so a malformed/huge file cannot exhaust memory or
+    // freeze the UI when the timings are later rendered.
+    const MAX_AYAHS: usize = 2000;
     let mut ayahs = Vec::new();
-    for (i, e) in arr.iter().enumerate() {
+    for (i, e) in arr.iter().take(MAX_AYAHS).enumerate() {
         let ayah = e
             .get("ayah")
             .and_then(|x| x.as_u64())
@@ -278,14 +290,25 @@ pub fn import_timing_file(reciter_id: &str, path: &str) -> AppResult<Timing> {
     Ok(t)
 }
 
-/// Persist the timing map for a surah.
+/// Persist the timing map for a surah, after validating it.
 pub fn save_timing(reciter_id: &str, timing: &Timing) -> AppResult<()> {
-    storage::save_json(&timing_path(reciter_id, timing.surah), timing)
+    if !valid_surah(timing.surah) {
+        return Err(AppError::Invalid(format!("invalid surah: {}", timing.surah)));
+    }
+    let mut clean = timing.clone();
+    clean.ayahs.retain(|a| valid_ayah(timing.surah, a.ayah));
+    clean.ayahs.sort_by_key(|a| a.ayah);
+    clean.ayahs.dedup_by_key(|a| a.ayah);
+    if clean.ayahs.is_empty() {
+        return Err(AppError::Invalid("no valid ayah timings".into()));
+    }
+    storage::save_json(&timing_path(reciter_id, timing.surah), &clean)
 }
 
 /// True when a valid timing map exists for this surah.
 pub fn has_timing(reciter_id: &str, surah: u16) -> bool {
-    load_timing(reciter_id, surah).is_some()
+    let p = timing_path(reciter_id, surah);
+    p.exists() && load_timing(reciter_id, surah).is_some()
 }
 
 /// A parsed import file name.

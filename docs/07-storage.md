@@ -14,8 +14,8 @@ app_data_dir() = dirs::data_dir() / "MuallimEcho"
 audio_dir()    = app_data_dir / "audio"
 cache_dir()    = app_data_dir / "cache"
 settings_path()= app_data_dir / "settings.json"
-progress_path()= app_data_dir / "progress.json"
 bookmarks_path()=app_data_dir / "bookmarks.json"
+reciters_path()= app_data_dir / "reciters.json"
 trim_cache_path()  = cache_dir / "trim_cache.json"
 overrides_path()   = cache_dir / "trim_overrides.json"
 ```
@@ -35,7 +35,7 @@ flowchart TD
     Root["MuallimEcho/"] --> Audio["audio/"]
     Root --> Cache["cache/"]
     Root --> Settings["settings.json"]
-    Root --> Progress["progress.json"]
+    Root --> Reciters["reciters.json"]
     Root --> Bookmarks["bookmarks.json"]
     Audio --> A1["001/001.mp3, 002.mp3 ..."]
     Audio --> A2["002/001.mp3 ..."]
@@ -48,15 +48,14 @@ flowchart TD
 
 **settings.json** — `timeline::Settings`
 ```json
-{ "extra_seconds": 2.0, "extra_mode_percent": false, "extra_percent": 0.3,
-  "extra_min_floor": 1.0, "repeat_ayah": 1, "silent_gap_multiplier": 0.5,
+{ "extra_seconds": 0.0, "extra_mode_percent": false, "extra_percent": 0.3,
+  "extra_min_floor": 1.0, "silent_gap_multiplier": 1.0,
   "play_basmala": true }
 ```
 
-**progress.json** — `storage::Progress`
+**reciters.json** — `Vec<library::Reciter>` (user imports only; presets are static)
 ```json
-{ "last_surah": 1, "last_ayah": 1, "ayahs_repeated_today": 0,
-  "streak_days": 0, "last_active_date": null }
+[ { "id": "ahmad-1f2e3", "name": "أحمد", "builtin": false, "preset": false, "folder": null } ]
 ```
 
 **bookmarks.json** — `Vec<storage::Bookmark>`
@@ -66,7 +65,7 @@ flowchart TD
 
 **cache/trim_cache.json** — `analyzer::TrimCache`
 ```json
-{ "entries": { "<sha256>": { "surah":1,"ayah":1,
+{ "entries": { "<fingerprint>": { "surah":1,"ayah":1,
   "speech_start_ms":120,"speech_end_ms":4200,"duration_ms":5000 } } }
 ```
 
@@ -76,9 +75,9 @@ flowchart TD
 |----------|----------|
 | `ensure_dirs()` | creates app-data, `audio/`, `cache/` (idempotent) |
 | `load_json<T: Default>(path)` | reads+parses; **falls back to `T::default()`** on any error |
-| `save_json(path, v)` | pretty-prints JSON, creating parent dirs |
+| `save_json(path, v)` | writes to a unique temp file then atomically renames (crash-safe) |
 | `storage_size_bytes()` | recursive size of `audio/` |
-| `delete_audio()` | removes `audio/` then recreates it empty |
+| `delete_audio()` | removes `audio/` then recreates it empty (registry pruned by the command) |
 
 `load_json` is intentionally forgiving: a missing or corrupt file yields defaults
 rather than an error, so the app always boots.
@@ -89,7 +88,7 @@ rather than an error, so the app always boots.
 sequenceDiagram
     participant App
     participant Store
-    App->>Store: ensure_dirs() (in setup + AppState::new)
+    App->>Store: ensure_dirs() (in setup)
     App->>Store: load_json(settings_path)
     Store-->>App: Settings (or default)
     Note over App: later mutations call save_json(...)

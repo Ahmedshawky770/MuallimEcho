@@ -81,6 +81,8 @@ pub enum Cmd {
     PrepDone { generation: u64 },
     Pause,
     Resume,
+    /// Change the output volume live, without restarting the sequence.
+    SetVolume(f32),
     Stop,
     Shutdown,
 }
@@ -180,6 +182,7 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
                 }
                 Cmd::Pause => player.pause(),
                 Cmd::Resume => player.play(),
+                Cmd::SetVolume(v) => player.set_volume(v),
                 Cmd::Stop => {
                     stopped.store(true, Ordering::SeqCst);
                     player.stop();
@@ -289,9 +292,13 @@ fn run_post(
         *empty_since = None;
     }
 
-    // Wall-clock guard: if nothing changed for 2 minutes the audio device has
-    // stalled; force-finish so the UI never hangs on "playing".
-    if last_change.elapsed() > Duration::from_secs(120) {
+    // Wall-clock guard: only force-finish when the queue is empty and nothing
+    // has changed for a long time. A non-empty queue means a source is actively
+    // playing, so a long ayah or a long silence gap must never be cut short
+    // here (that was the previous bug: any single source > 120 s was aborted).
+    // An empty, unchanged queue for 120 s means preparation stalled (e.g. the
+    // first download never arrived) — finish instead of spinning forever.
+    if empty && last_change.elapsed() > Duration::from_secs(120) {
         stopped.store(true, Ordering::SeqCst);
         player.stop();
         *playing = false;
@@ -304,11 +311,17 @@ fn run_post(
 fn append_prepared(player: &rodio::Player, app: &AppHandle, pa: &PreparedAyah) {
     let file = match File::open(&pa.path) {
         Ok(f) => f,
-        Err(_) => return,
+        Err(e) => {
+            log::warn!("cannot open {}: {e}", pa.path.display());
+            return;
+        }
     };
     let decoder = match rodio::decoder::Decoder::new(BufReader::new(file)) {
         Ok(d) => d,
-        Err(_) => return,
+        Err(e) => {
+            log::warn!("cannot decode {}: {e}", pa.path.display());
+            return;
+        }
     };
     let trimmed = decoder
         .skip_duration(Duration::from_millis(pa.speech_start_ms))
@@ -374,16 +387,6 @@ where
             if !self.silence_started {
                 self.silence_started = true;
                 let _ = self.app.emit(
-                    "ayah_end",
-                    crate::player::AyahEvent {
-                        surah: self.surah,
-                        ayah: self.ayah,
-                        phase: "repeat".into(),
-                        listen_ms: self.listen_ms,
-                        silence_ms: self.silence_ms,
-                    },
-                );
-                let _ = self.app.emit(
                     "silence_start",
                     crate::player::SilenceEvent {
                         surah: self.surah,
@@ -434,9 +437,15 @@ where
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
-        // delegate to audio if pos within audio duration
+        // Seek only within the spoken part; the trailing silence is not seekable.
         if let Some(audio) = &mut self.audio {
-            return audio.try_seek(pos);
+            let within = audio
+                .total_duration()
+                .map(|d| pos <= d)
+                .unwrap_or(pos.is_zero());
+            if within {
+                return audio.try_seek(pos);
+            }
         }
         Err(rodio::source::SeekError::NotSupported {
             underlying_source: std::any::type_name::<Self>(),

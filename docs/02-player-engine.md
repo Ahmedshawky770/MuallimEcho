@@ -63,11 +63,13 @@ process lifetime; `Shutdown` (or channel close) is the only clean exit.
 - When `all_prepared` and the pass limit is reached → emit `playback_finished`.
 - If nothing could be prepared (`all_prepared && prepared.is_empty()`) → finish
   instead of spinning.
-- Wall-clock guard: if nothing changed for 120 s the device is assumed stalled →
-  force-finish so the UI never hangs on "playing".
+- Wall-clock guard: only when the queue is **empty** and nothing has changed for
+  120 s (preparation stalled / first download never arrived) → force-finish so the
+  UI never hangs on "playing". A non-empty queue is actively playing, so a long
+  ayah or silence gap is never cut short.
 
 Notes:
-- `range_repeat == 0` → infinite looping until `Stop`/`Shutdown`.
+- `range_repeat == 0` → infinite looping until `Stop`/`Shutdown` (exposed in the UI).
 - Per-ayah audio is decoded each pass (no decode cache): the file is opened,
   `skip_duration(speech_start_ms)` then `take_duration(speech_dur_ms)`.
 - The loop polls the command channel every ~50 ms, so Pause/Resume/Stop are
@@ -82,7 +84,7 @@ It is a **state machine** over two inner sources:
 stateDiagram-v2
     [*] --> Audio: first next() emits ayah_start(listen)
     Audio --> Audio: yield trimmed speech samples
-    Audio --> Silence: audio exhausted -> emit ayah_end + silence_start
+    Audio --> Silence: audio exhausted -> emit silence_start
     Silence --> Silence: yield Zero samples (silence_duration)
     Silence --> [*]: silence exhausted -> None
 ```
@@ -98,7 +100,6 @@ stateDiagram-v2
 | Event | When | Payload |
 |-------|------|---------|
 | `ayah_start` | cycle begins (listen phase) | `AyahEvent { phase:"listen", listen_ms, silence_ms }` |
-| `ayah_end` | speech finished | `AyahEvent { phase:"repeat", ... }` |
 | `silence_start` | silence begins | `SilenceEvent { remaining_ms }` |
 | `playback_finished` | whole plan completed (not stopped) | `()` |
 | `player_error` | no audio device at startup | `String` |

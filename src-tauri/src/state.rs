@@ -16,7 +16,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(app_handle: AppHandle) -> Self {
-        let _ = storage::ensure_dirs();
+        // `storage::ensure_dirs()` is called once during setup in `lib.rs`.
         let settings: Settings = storage::load_json(&storage::settings_path());
         let qt = load_quran_text(&app_handle);
         Self {
@@ -39,7 +39,13 @@ fn load_quran_text(app: &AppHandle) -> Option<QuranText> {
             tauri::path::BaseDirectory::Resource,
         )
         .ok()?;
-    crate::quran_data::load_quran_text(&res).ok()
+    match crate::quran_data::load_quran_text(&res) {
+        Ok(q) => Some(q),
+        Err(e) => {
+            log::warn!("failed to load quran text from {}: {e}", res.display());
+            None
+        }
+    }
 }
 
 pub fn get_player(state: &AppState) -> PlayerHandle {

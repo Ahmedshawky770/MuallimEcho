@@ -27,17 +27,16 @@ export function t(lang: Lang, key: keyof strings["ar"]) { return strings[lang][k
 | `showText` | إظهار النص | Show text |
 | `basmala` | تشغيل البسملة قبل السورة | Play basmala before surah |
 | `extra` | إضافي (ثوانٍ) | Extra (seconds) |
-| `repeatAyah` | تكرار الآية | Repeat ayah |
 | `gapMultiplier` | معامل الصمت (× الآية) | Gap multiplier (× ayah) |
+| `repeatCount` | عدد التكرارات (0 = بلا نهاية) | Repeat count (0 = infinite) |
+| `volume` | مستوى الصوت | Volume |
 | `listen` | استمع | Listen |
 | `repeat` | رَدِّد | Repeat |
 | `finished` | انتهى | Finished |
 | `about` | حول | About |
 
-> Some strings are **hardcoded Arabic** in `App.tsx` and not routed through
-> `t()` — e.g. the calibration screen title `"معايرة Trim"`, the current-ayah
-> line `"سورة {n} آية {m}"`, and the About paragraph. These remain Arabic in
-> English mode.
+> All UI strings (including the calibration title, current-ayah line, and About
+> paragraph) are routed through `t()` and switch with the language.
 
 ### Direction handling
 
@@ -57,13 +56,13 @@ Two font files are **bundled** with the app (not merely referenced):
 
 | Font | File | Used for |
 |------|------|----------|
-| Amiri | `resources/fonts/Amiri-Regular.ttf` | Quranic text (`.text p`) |
-| IBM Plex Sans Arabic | `resources/fonts/IBMPlexSansArabic-Regular.ttf` | UI (`html`) |
+| Amiri | `public/fonts/Amiri-Regular.ttf` | Quranic text (`.text p`) |
+| IBM Plex Sans Arabic | `public/fonts/IBMPlexSansArabic-Regular.ttf` | UI (`html`) |
 
 - Declared in `App.css` via `@font-face` with `src: url("/fonts/...")`.
-- Served from `public/fonts/` in dev and `dist/fonts/` after build.
-- Also listed under `bundle.resources` in `tauri.conf.json` so they ship inside
-  the native bundle.
+- Served from `public/fonts/` in dev and copied to `dist/fonts/` after build.
+- Vite copies `public/` verbatim into `dist/`, so no extra Tauri resource entry is
+  needed.
 
 Font stacks include fallbacks: `"IBM Plex Sans Arabic", "Cairo", "Tajawal",
 sans-serif` for UI and `"Amiri", "Noto Naskh Arabic", serif` for Quran text.

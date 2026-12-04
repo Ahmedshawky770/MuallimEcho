@@ -55,7 +55,6 @@ pub const PRESETS: &[(&str, &str, &str)] = &[
     ("Ali_Jaber_64kbps", "علي جابر", "Ali_Jaber_64kbps"),
     ("Fares_Abbad_64kbps", "فارس عباد", "Fares_Abbad_64kbps"),
     ("Ibrahim_Akhdar_32kbps", "إبراهيم الأخضر", "Ibrahim_Akhdar_32kbps"),
-    ("Mustafa_Ismail_48kbps", "مصطفى إسماعيل", "Mustafa_Ismail_48kbps"),
     ("Sahl_Yassin_128kbps", "سهل ياسين", "Sahl_Yassin_128kbps"),
     ("Salaah_AbdulRahman_Bukhatir_128kbps", "صلاح عبد الرحمن بوخاطر", "Salaah_AbdulRahman_Bukhatir_128kbps"),
     ("Salah_Al_Budair_128kbps", "صلاح البدير", "Salah_Al_Budair_128kbps"),

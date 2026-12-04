@@ -176,9 +176,11 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
             });
             let app = state.app_handle.clone();
             let rid = reciter_id.clone();
+            crate::player::PREP_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
             tauri::async_runtime::spawn(async move {
                 prepare_timed_and_stream(app, prep_tx, rid, timing, play, settings, generation)
                     .await;
+                crate::player::PREP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
             });
             return Ok(());
         }
@@ -204,6 +206,7 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
         let overrides_path = storage::overrides_path();
         let rid = reciter_id.clone();
         let surah = req.surah;
+        crate::player::PREP_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
         tauri::async_runtime::spawn(async move {
             prepare_full_and_stream(
                 app,
@@ -218,6 +221,7 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
                 generation,
             )
             .await;
+            crate::player::PREP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
         });
         return Ok(());
     }
@@ -245,6 +249,7 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
     let app = state.app_handle.clone();
     let cache_path = storage::trim_cache_path();
     let overrides_path = storage::overrides_path();
+    crate::player::PREP_ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     tauri::async_runtime::spawn(async move {
         prepare_and_stream(
             app,
@@ -259,6 +264,7 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
             generation,
         )
         .await;
+        crate::player::PREP_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
     });
 
     Ok(())
@@ -280,8 +286,21 @@ async fn prepare_timed_and_stream(
     let path = library::full_path(&reciter_id, timing.surah);
     let total = play.len() as u32;
     let mut prepared = 0u32;
+    let mut missing: Vec<u16> = Vec::new();
+    if !path.exists() {
+        let _ = app.emit(
+            "player_error",
+            format!(
+                "whole-surah audio for reciter '{}' surah {} is missing",
+                reciter_id, timing.surah
+            ),
+        );
+        let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
+        return;
+    }
     for (s, a) in play {
         let Some(t) = timing.ayahs.iter().find(|t| t.ayah == a) else {
+            missing.push(a);
             continue;
         };
         let dur = t.end_ms.saturating_sub(t.start_ms).max(1);
@@ -313,6 +332,18 @@ async fn prepare_timed_and_stream(
                 },
             );
         }
+    }
+    if !missing.is_empty() {
+        let list: Vec<String> = missing.iter().map(|a| a.to_string()).collect();
+        let _ = app.emit(
+            "player_error",
+            format!(
+                "reciter '{}' surah {} has no timing for ayah(s) [{}]",
+                reciter_id,
+                timing.surah,
+                list.join(", ")
+            ),
+        );
     }
     let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
 }
@@ -405,9 +436,10 @@ async fn prepare_and_stream(
     let tail: Vec<(u16, u16)> = seq.iter().skip(HEAD_COUNT).cloned().collect();
 
     let mut prepared = 0u32;
+    let mut missing: Vec<(u16, u16)> = Vec::new();
     prepared = match prepare_group(
         &app, &prep_tx, &head, &mut resolver, &settings, threshold, margin, total,
-        prepared, &reciter_id, generation,
+        prepared, &reciter_id, generation, &mut missing,
     )
     .await
     {
@@ -417,7 +449,7 @@ async fn prepare_and_stream(
     if !tail.is_empty() {
         prepared = match prepare_group(
             &app, &prep_tx, &tail, &mut resolver, &settings, threshold, margin, total,
-            prepared, &reciter_id, generation,
+            prepared, &reciter_id, generation, &mut missing,
         )
         .await
         {
@@ -434,6 +466,29 @@ async fn prepare_and_stream(
             "player_error",
             format!(
                 "no playable audio for reciter '{reciter_id}' surah {surah} (import per-ayah files named SSSAAA.mp3, or a whole file NNN.mp3 with NNN.json timings)"
+            ),
+        );
+    } else if !missing.is_empty() {
+        // Group missing ayahs by surah for a concise, actionable alert.
+        let mut by_surah: std::collections::BTreeMap<u16, Vec<u16>> =
+            std::collections::BTreeMap::new();
+        for (s, a) in &missing {
+            by_surah.entry(*s).or_default().push(*a);
+        }
+        let parts: Vec<String> = by_surah
+            .iter()
+            .map(|(s, ayahs)| {
+                let list: Vec<String> = ayahs.iter().map(|a| a.to_string()).collect();
+                format!("surah {s}: [{}]", list.join(", "))
+            })
+            .collect();
+        let _ = app.emit(
+            "player_error",
+            format!(
+                "reciter '{}' is missing {} ayah(s) -> {}",
+                reciter_id,
+                missing.len(),
+                parts.join("; ")
             ),
         );
     }
@@ -469,6 +524,7 @@ async fn prepare_group(
     mut prepared: u32,
     reciter_id: &str,
     generation: u64,
+    missing: &mut Vec<(u16, u16)>,
 ) -> Option<u32> {
     // Start downloads for the group's missing ayahs with bounded concurrency;
     // each task is awaited in order below, preserving playback order.
@@ -482,7 +538,7 @@ async fn prepare_group(
         let rid = reciter_id.to_string();
         let handle = tokio::spawn(async move {
             let _permit = sem.acquire().await;
-            downloader::ensure_downloaded(&rid, s, a, std::time::Duration::from_secs(40)).await
+            downloader::ensure_downloaded(&rid, s, a, std::time::Duration::from_secs(90)).await
         });
         handles.insert((s, a), handle);
     }
@@ -493,11 +549,15 @@ async fn prepare_group(
         }
         let path = downloader::audio_path(reciter_id, s, a);
         if !path.exists() {
+            missing.push((s, a));
             continue;
         }
         let trim = match resolver.resolve(&path, reciter_id, s, a, threshold, margin) {
             Ok(t) => t,
-            Err(_) => continue,
+            Err(_) => {
+                missing.push((s, a));
+                continue;
+            }
         };
         let d_sec = trim.speech_duration_ms() as f64 / 1000.0;
         let d_sec = if d_sec <= 0.0 {

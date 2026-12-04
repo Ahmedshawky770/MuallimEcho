@@ -32,6 +32,11 @@ pub struct PreparedAyah {
 
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
+/// `true` while a preparation task is still fetching ayahs. The wall-clock
+/// guard must not fire while this is set, otherwise a slow network (downloads
+/// still in flight) would cut the surah short after 120 s.
+pub static PREP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 /// Monotonic id for a play session.
 pub fn next_generation() -> u64 {
     GENERATION.fetch_add(1, Ordering::Relaxed)
@@ -298,7 +303,7 @@ fn run_post(
     // here (that was the previous bug: any single source > 120 s was aborted).
     // An empty, unchanged queue for 120 s means preparation stalled (e.g. the
     // first download never arrived) — finish instead of spinning forever.
-    if empty && last_change.elapsed() > Duration::from_secs(120) {
+    if empty && !PREP_ACTIVE.load(Ordering::SeqCst) && last_change.elapsed() > Duration::from_secs(120) {
         stopped.store(true, Ordering::SeqCst);
         player.stop();
         *playing = false;

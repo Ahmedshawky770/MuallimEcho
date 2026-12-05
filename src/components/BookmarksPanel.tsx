@@ -1,5 +1,6 @@
 import { t, type Lang } from "../i18n";
 import type { Bookmark, CurrentAyah, Surah } from "../types";
+import Button from "./Button";
 
 type Props = {
   lang: Lang;
@@ -18,8 +19,7 @@ export default function BookmarksPanel(props: Props) {
   const nameOf = (surah: number) =>
     surahs.find((s) => s.number === surah)?.name_ar.replace(/^سُورَةُ\s*/, "") ?? surah;
   return (
-    <section className="settings">
-      <h3>{t(lang, "bookmarks")}</h3>
+    <div className="settings">
       <div className="row">
         <input
           type="text"
@@ -27,16 +27,17 @@ export default function BookmarksPanel(props: Props) {
           value={note}
           onChange={(e) => onNote(e.target.value)}
         />
-        <button onClick={onAdd} disabled={!current}>{t(lang, "addBookmark")}</button>
-        <button onClick={onClear} disabled={bookmarks.length === 0}>{t(lang, "deleteBookmarks")}</button>
+        <Button variant="primary" disabled={!current} pendingLabel={t(lang, "saving")} onClick={onAdd}>{t(lang, "addBookmark")}</Button>
+        <Button variant="danger" disabled={bookmarks.length === 0} pendingLabel={t(lang, "deleting")} onClick={onClear}>{t(lang, "deleteBookmarks")}</Button>
       </div>
       {bookmarks.length === 0 ? (
         <div className="muted">{t(lang, "noBookmarks")}</div>
       ) : (
         <ul className="bookmarks">
           {bookmarks.map((b, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: the same ayah may be bookmarked more than once
             <li key={`${b.surah}:${b.ayah}:${i}`}>
-              <button className="bm-del" aria-label="×" onClick={() => onRemove(i)}>×</button>
+              <Button icon variant="danger" ariaLabel="×" cooldownMs={250} onClick={() => onRemove(i)}>×</Button>
               <span>
                 {nameOf(b.surah)} — {t(lang, "ayah")} {b.ayah}
                 {b.note ? ` — ${b.note}` : ""}
@@ -45,6 +46,6 @@ export default function BookmarksPanel(props: Props) {
           ))}
         </ul>
       )}
-    </section>
+    </div>
   );
 }

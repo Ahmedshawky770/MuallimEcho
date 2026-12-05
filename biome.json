@@ -1,0 +1,23 @@
+{
+	"$schema": "https://biomejs.dev/schemas/2.6.10/schema.json",
+	"files": {
+		"includes": [
+			"src/**/*.ts",
+			"src/**/*.tsx",
+			"vite.config.ts",
+			"vitest.config.ts"
+		]
+	},
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "recommended",
+			"suspicious": {
+				"noExplicitAny": "off"
+			}
+		}
+	},
+	"formatter": {
+		"enabled": false
+	}
+}

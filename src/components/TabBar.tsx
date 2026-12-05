@@ -11,10 +11,10 @@ type Props = {
 export default function TabBar({ lang, tab, onChange }: Props) {
   return (
     <nav className="tabbar">
-      <button className={tab === "home" ? "active" : ""} onClick={() => onChange("home")}>
+      <button type="button" className={tab === "home" ? "active" : ""} onClick={() => onChange("home")}>
         {t(lang, "home")}
       </button>
-      <button className={tab === "mushaf" ? "active" : ""} onClick={() => onChange("mushaf")}>
+      <button type="button" className={tab === "mushaf" ? "active" : ""} onClick={() => onChange("mushaf")}>
         {t(lang, "mushaf")}
       </button>
     </nav>

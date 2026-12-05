@@ -1,7 +1,7 @@
 use crate::analyzer::{TrimResolver, TrimResult, resolve_trim};
 use crate::downloader;
 use crate::error::AppResult;
-use crate::library::{self, ImportResult, Reciter};
+use crate::library::{self, Reciter};
 use crate::player::{Cmd, EngineMsg, PreparedAyah};
 use crate::quran_data;
 use crate::state::AppState;
@@ -40,14 +40,67 @@ pub fn get_reciters() -> Vec<Reciter> {
     library::all_reciters()
 }
 
-#[tauri::command]
-pub fn add_reciter(name: String, folder: String) -> AppResult<ImportResult> {
-    library::import_reciter(name, &folder)
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportDone {
+    /// "add" (new reciter) or "import" (merge into an existing reciter).
+    pub kind: String,
+    pub reciter_id: String,
+    pub imported: u32,
+    pub skipped: u32,
 }
 
+/// Import a reciter and its audio in the background and return immediately.
+///
+/// The blocking file walk/copy runs on a blocking thread and reports the result
+/// via the `import_done` event (or `player_error` on failure), so the IPC
+/// callback is never held open across a webview reload.
 #[tauri::command]
-pub fn import_surahs(reciter_id: String, paths: Vec<String>) -> AppResult<ImportResult> {
-    library::import_paths(&reciter_id, &paths)
+pub fn add_reciter(state: State<'_, AppState>, name: String, folder: String) -> AppResult<()> {
+    let app = state.app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || match library::import_reciter(name, &folder) {
+        Ok(res) => {
+            let _ = app.emit(
+                "import_done",
+                ImportDone {
+                    kind: "add".into(),
+                    reciter_id: res.reciter_id,
+                    imported: res.imported,
+                    skipped: res.skipped,
+                },
+            );
+        }
+        Err(e) => {
+            let _ = app.emit("player_error", format!("import failed: {e}"));
+        }
+    });
+    Ok(())
+}
+
+/// Import files/folders into an existing reciter in the background.
+#[tauri::command]
+pub fn import_surahs(
+    state: State<'_, AppState>,
+    reciter_id: String,
+    paths: Vec<String>,
+) -> AppResult<()> {
+    let app = state.app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || match library::import_paths(&reciter_id, &paths) {
+        Ok(res) => {
+            let _ = app.emit(
+                "import_done",
+                ImportDone {
+                    kind: "import".into(),
+                    reciter_id: res.reciter_id,
+                    imported: res.imported,
+                    skipped: res.skipped,
+                },
+            );
+        }
+        Err(e) => {
+            let _ = app.emit("player_error", format!("import failed: {e}"));
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -669,8 +722,19 @@ pub fn delete_bookmark(index: usize) -> AppResult<()> {
     storage::save_json(&storage::bookmarks_path(), &bms)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadDone {
+    /// `0` means "all surahs".
+    pub surah: u16,
+}
+
+/// Download a surah in the background and return immediately.
+///
+/// The long work runs detached and reports completion via the `download_done`
+/// event, so the IPC callback is never held open across a webview reload
+/// (which otherwise logs "Couldn't find callback id" in dev).
 #[tauri::command]
-pub async fn download_surah(
+pub fn download_surah(
     state: State<'_, AppState>,
     surah: u16,
     reciter_id: Option<String>,
@@ -680,18 +744,26 @@ pub async fn download_surah(
     let rid = reciter_id
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| library::BUILTIN_ID.to_string());
-    downloader::download_surah(state.app_handle.clone(), &rid, surah, info.ayah_count).await
+    let app = state.app_handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = downloader::download_surah(app.clone(), &rid, surah, info.ayah_count).await;
+        let _ = app.emit("download_done", DownloadDone { surah });
+    });
+    Ok(())
 }
 
+/// Download every surah in the background and return immediately.
 #[tauri::command]
-pub async fn download_all(
-    state: State<'_, AppState>,
-    reciter_id: Option<String>,
-) -> AppResult<()> {
+pub fn download_all(state: State<'_, AppState>, reciter_id: Option<String>) -> AppResult<()> {
     let rid = reciter_id
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| library::BUILTIN_ID.to_string());
-    downloader::download_all(state.app_handle.clone(), &rid).await
+    let app = state.app_handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = downloader::download_all(app.clone(), &rid).await;
+        let _ = app.emit("download_done", DownloadDone { surah: 0 });
+    });
+    Ok(())
 }
 
 #[tauri::command]

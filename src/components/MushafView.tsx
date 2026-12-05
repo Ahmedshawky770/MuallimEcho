@@ -2,6 +2,7 @@ import type { RefObject } from "react";
 import { t, type Lang } from "../i18n";
 import { BASMALA, stripBasmala, surahMatches } from "../lib/quran";
 import type { AyahText, CurrentAyah, Reciter, Surah } from "../types";
+import Button from "./Button";
 
 type Props = {
   lang: Lang;
@@ -75,18 +76,19 @@ export default function MushafView(props: Props) {
           ))}
         </select>
         <div className="mushaf-tools">
-          <button className="surah-play" aria-label={isPlaying ? t(lang, "stop") : t(lang, "play")} onClick={onToggleSurah}>
+          <Button icon variant="primary" ariaLabel={isPlaying ? t(lang, "stop") : t(lang, "play")} onClick={onToggleSurah}>
             {isPlaying ? "■" : "▶"}
-          </button>
-          <button aria-label={t(lang, "restart")} onClick={onRestartSurah}>↻</button>
-          <button onClick={() => onFontScale(Math.max(0.7, +(fontScale - 0.1).toFixed(2)))}>A−</button>
-          <button onClick={() => onFontScale(Math.min(1.8, +(fontScale + 0.1).toFixed(2)))}>A+</button>
+          </Button>
+          <Button icon variant="secondary" ariaLabel={t(lang, "restart")} onClick={onRestartSurah}>↻</Button>
+          <Button icon variant="secondary" cooldownMs={120} onClick={() => onFontScale(Math.max(0.7, +(fontScale - 0.1).toFixed(2)))}>A−</Button>
+          <Button icon variant="secondary" cooldownMs={120} onClick={() => onFontScale(Math.min(1.8, +(fontScale + 0.1).toFixed(2)))}>A+</Button>
         </div>
       </div>
       <div className="surah-strip" dir="rtl">
         {visible.map((s) => (
           <button
             key={s.number}
+            type="button"
             className={s.number === surah ? "active" : ""}
             onClick={() => onSelectSurah(s.number)}
           >{s.name_ar.replace(/^سُورَةُ\s*/, "")}</button>
@@ -104,7 +106,7 @@ export default function MushafView(props: Props) {
             <p className="ayah-text" style={{ fontSize: `${24 * fontScale}px` }}>
               {surah === 1 ? a.text : stripBasmala(a.text)}
             </p>
-            <button className="ayah-play" onClick={() => onPlayAyah(a.ayah)}>{t(lang, "playAyah")}</button>
+            <Button variant="ghost" className="ayah-play" pendingLabel={t(lang, "preparing")} onClick={() => onPlayAyah(a.ayah)}>{t(lang, "playAyah")}</Button>
           </div>
         ))}
       </div>

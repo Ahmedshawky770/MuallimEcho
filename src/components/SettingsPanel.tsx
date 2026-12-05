@@ -18,8 +18,7 @@ export default function SettingsPanel(props: Props) {
   const { lang, settings, onSave, rangeRepeat, onRangeRepeat, volume, onVolume, showText, onShowText } = props;
   const patch = (p: Partial<Settings>) => settings && onSave({ ...settings, ...p });
   return (
-    <section className="settings">
-      <h3>{t(lang, "settings")}</h3>
+    <div className="settings">
       <NumberField
         label={t(lang, "extra")}
         value={settings?.extra_seconds ?? 0}
@@ -89,6 +88,6 @@ export default function SettingsPanel(props: Props) {
         <input type="checkbox" checked={showText} onChange={(e) => onShowText(e.target.checked)} />
         {t(lang, "showText")}
       </label>
-    </section>
+    </div>
   );
 }

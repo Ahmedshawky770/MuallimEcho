@@ -6,6 +6,7 @@ import type {
   AyahEvent,
   CurrentAyah,
   DownloadProgress,
+  ImportDone,
   Phase,
   PreparingEvent,
 } from "../types";
@@ -28,6 +29,8 @@ export type PlaybackEventOptions = {
   lang: Lang;
   setError: (msg: string) => void;
   setDownloadStatus: (msg: string) => void;
+  onDownloadDone: (surah: number) => void;
+  onImportDone: (result: ImportDone) => void;
 };
 
 /**
@@ -38,7 +41,7 @@ export type PlaybackEventOptions = {
  * subscription is never torn down and re-created when they change.
  */
 export function usePlaybackEvents(options: PlaybackEventOptions): PlaybackEvents {
-  const { showText, lang, setError, setDownloadStatus } = options;
+  const { showText, lang, setError, setDownloadStatus, onDownloadDone, onImportDone } = options;
   const [phase, setPhase] = useState<Phase>("idle");
   const [elapsed, setElapsed] = useState(0);
   const [totalMs, setTotalMs] = useState(0);
@@ -51,10 +54,14 @@ export function usePlaybackEvents(options: PlaybackEventOptions): PlaybackEvents
   const langRef = useRef(lang);
   const setErrorRef = useRef(setError);
   const setDownloadStatusRef = useRef(setDownloadStatus);
+  const onDownloadDoneRef = useRef(onDownloadDone);
+  const onImportDoneRef = useRef(onImportDone);
   showTextRef.current = showText;
   langRef.current = lang;
   setErrorRef.current = setError;
   setDownloadStatusRef.current = setDownloadStatus;
+  onDownloadDoneRef.current = onDownloadDone;
+  onImportDoneRef.current = onImportDone;
 
   useEffect(() => {
     // `cancelled` guards against React 19 StrictMode's mount→unmount→mount in
@@ -99,9 +106,17 @@ export function usePlaybackEvents(options: PlaybackEventOptions): PlaybackEvents
         `${t(langRef.current, "downloading")} ${p.surah}:${p.ayah} (${p.done}/${p.total})`,
       );
     }));
+    track(listen<{ surah: number }>("download_done", (e) => {
+      onDownloadDoneRef.current(e.payload.surah);
+    }));
+    track(listen<ImportDone>("import_done", (e) => {
+      onImportDoneRef.current(e.payload);
+    }));
     return () => {
       cancelled = true;
-      unsubs.forEach((u) => u());
+      unsubs.forEach((u) => {
+        u();
+      });
     };
   }, []);
 

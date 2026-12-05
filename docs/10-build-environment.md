@@ -31,7 +31,7 @@ located without a system-wide ALSA dev package on the build host.
 npm install
 npm run build     # tsc -b && vite build  -> dist/
 npm run dev       # vite dev server (used by tauri dev)
-npm run lint      # oxlint
+npm run lint      # biome lint
 ```
 
 **Rust backend only**
@@ -114,8 +114,9 @@ dispatch. The Ubuntu job installs the Tauri system libraries
   app) and `tsconfig.node.json` (the Vite config).
 - Both use `verbatimModuleSyntax`, `noEmit`, strict unused checks, and
   `erasableSyntaxOnly`.
-- Linting is **oxlint** (`.oxlintrc.json`) with `react` + `typescript` plugins;
-  `react/rules-of-hooks` is an error.
+- Linting is **Biome** (`biome.json`); `recommended` rules are on, `noExplicitAny`
+  is off. Run via `npm run lint` (invokes `node node_modules/@biomejs/biome/bin/biome lint .`
+  so it works on filesystems that cannot create `.bin` symlinks).
 
 ## Cargo feature flags
 

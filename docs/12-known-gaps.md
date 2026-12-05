@@ -90,6 +90,9 @@ remains.
 | 58 | `run_post` had 12 positional arguments | Bundled into `PlaybackState` struct; `run_post` now takes `&mut state` |
 | 59 | No DOM/component tests | Added jsdom + Testing Library; 23 frontend tests (was 7) covering helpers + components |
 | 60 | Frontend logic not unit-testable (entangled in the page) | Pure helpers moved to `lib/quran.ts` with dedicated tests |
+| 61 | Dev "Couldn't find callback id" warnings on reload | `download_surah` / `download_all` now spawn-and-return and report via a `download_done` event, so no IPC callback is held open across a webview reload |
+| 62 | Large imports held the IPC callback open | `add_reciter` / `import_surahs` now run on a blocking thread and report via an `import_done` event |
+| 63 | `oxlint` native binding crashed (SIGILL) on this CPU | Replaced with **Biome** (`biome.json`), a pure linter that runs everywhere; `npm run lint` invokes it via node |
 
 ## Summary
 

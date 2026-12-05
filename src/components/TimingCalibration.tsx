@@ -1,6 +1,7 @@
 import { t, type Lang } from "../i18n";
 import type { Timing } from "../types";
 import NumberField from "../NumberField";
+import Button from "./Button";
 
 type Props = {
   lang: Lang;
@@ -21,7 +22,7 @@ export default function TimingCalibration(props: Props) {
       {error && <div className="error">{error}</div>}
       <section className="controls">
         <NumberField label={t(lang, "surah")} value={surah} min={1} max={114} onCommit={onSurah} />
-        <button onClick={onBack}>{t(lang, "back")}</button>
+        <Button variant="secondary" onClick={onBack}>{t(lang, "back")}</Button>
       </section>
       {timing ? (
         <section className="settings">
@@ -32,7 +33,7 @@ export default function TimingCalibration(props: Props) {
               <NumberField label={t(lang, "endMs")} value={a.end_ms} min={0} onCommit={(v) => onUpdate(i, "end_ms", v)} />
             </div>
           ))}
-          <button onClick={onSave}>{t(lang, "save")}</button>
+          <Button variant="primary" pendingLabel={t(lang, "saving")} onClick={onSave}>{t(lang, "save")}</Button>
         </section>
       ) : (
         <section className="settings">

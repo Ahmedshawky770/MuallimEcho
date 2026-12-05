@@ -1,14 +1,28 @@
-import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
 import NowBar from "./NowBar";
+
+const base = {
+  lang: "ar" as const,
+  prep: null,
+  current: null,
+  elapsed: 0,
+  totalMs: 0,
+  isPlaying: false,
+  paused: false,
+  onPrev: () => {},
+  onPlay: () => {},
+  onPause: () => {},
+  onResume: () => {},
+  onNext: () => {},
+};
 
 describe("NowBar", () => {
   it("renders the listen phase and current ayah", () => {
     render(
       <NowBar
-        lang="ar"
+        {...base}
         phase="listen"
-        prep={null}
         current={{ surah: 2, ayah: 5 }}
         elapsed={5_000}
         totalMs={10_000}
@@ -22,21 +36,29 @@ describe("NowBar", () => {
   it("shows the preparing counter", () => {
     render(
       <NowBar
+        {...base}
         lang="en"
         phase="preparing"
         prep={{ prepared: 3, total: 10 }}
-        current={null}
-        elapsed={0}
-        totalMs={0}
       />,
     );
     expect(screen.getByText(/Preparing.*3\/10/)).toBeInTheDocument();
   });
 
   it("renders nothing for the idle phase label", () => {
-    render(
-      <NowBar lang="ar" phase="idle" prep={null} current={null} elapsed={0} totalMs={0} />,
-    );
+    render(<NowBar {...base} phase="idle" />);
     expect(screen.queryByText("استمع")).not.toBeInTheDocument();
+  });
+
+  it("wires the transport buttons", () => {
+    const onPlay = vi.fn();
+    const onPause = vi.fn();
+    const onNext = vi.fn();
+    render(<NowBar {...base} phase="listen" isPlaying onPlay={onPlay} onPause={onPause} onNext={onNext} />);
+    fireEvent.click(screen.getByLabelText("إيقاف مؤقت"));
+    expect(onPause).toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("التالي"));
+    expect(onNext).toHaveBeenCalled();
+    expect(screen.queryByLabelText("إيقاف")).not.toBeInTheDocument();
   });
 });

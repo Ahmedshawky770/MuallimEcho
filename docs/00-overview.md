@@ -49,7 +49,7 @@ ayah so the learner can repeat (echo) the verse — hence "Echo".
 - **React 19** + **React DOM 19**.
 - **@tauri-apps/api 2** — `invoke` (commands) and `listen` (events).
 - **Vite 8** + `@vitejs/plugin-react` — dev server & bundler.
-- **TypeScript ~7** — type checking; **oxlint** — linting.
+- **TypeScript ~7** — type checking; **Biome** — linting.
 
 ## Data sources & attribution
 
@@ -67,7 +67,7 @@ MuallimEcho/
 ├── package.json                # Frontend deps + scripts
 ├── vite.config.ts              # Vite config (react plugin)
 ├── tsconfig*.json              # TS project references (app + node)
-├── .oxlintrc.json              # oxlint config
+├── biome.json                  # Biome (linter) config
 ├── public/                     # Static assets copied to dist (fonts, icons)
 ├── src/                        # Frontend
 │   ├── main.tsx                # React root

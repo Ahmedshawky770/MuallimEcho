@@ -1,5 +1,6 @@
 import { t, type Lang } from "../i18n";
 import type { Reciter } from "../types";
+import Button from "./Button";
 
 type Props = {
   lang: Lang;
@@ -27,43 +28,40 @@ export default function LibraryPanel(props: Props) {
   } = props;
   const canDelete = !reciters.find((r) => r.id === reciterId && (r.builtin || r.preset));
   return (
-    <>
-      <section className="settings">
-        <h3>{t(lang, "library")}</h3>
-        <select value={reciterId} onChange={(e) => onReciter(e.target.value)}>
-          {reciters.length === 0 && <option value="">{t(lang, "noReciters")}</option>}
-          {reciters.map((r) => (
-            <option key={r.id} value={r.id}>{r.name}</option>
-          ))}
-        </select>
-        <button onClick={onDeleteReciter} disabled={!canDelete}>{t(lang, "deleteReciter")}</button>
-      </section>
+    <div className="settings">
+      <select value={reciterId} onChange={(e) => onReciter(e.target.value)}>
+        {reciters.length === 0 && <option value="">{t(lang, "noReciters")}</option>}
+        {reciters.map((r) => (
+          <option key={r.id} value={r.id}>{r.name}</option>
+        ))}
+      </select>
+      <Button variant="danger" disabled={!canDelete} pendingLabel={t(lang, "deleting")} onClick={onDeleteReciter}>{t(lang, "deleteReciter")}</Button>
 
-      <section className="settings">
-        <h3>{t(lang, "addReciter")}</h3>
-        <input
-          type="text"
-          placeholder={t(lang, "reciterName")}
-          value={reciterName}
-          onChange={(e) => onReciterName(e.target.value)}
-        />
-        <button onClick={onPickFolder}>{t(lang, "folderPath")}</button>
-        {folderPath && <div className="muted">{folderPath}</div>}
-        <button onClick={onAddReciter}>{t(lang, "import")}</button>
-      </section>
+      <h4>{t(lang, "addReciter")}</h4>
+      <input
+        type="text"
+        placeholder={t(lang, "reciterName")}
+        value={reciterName}
+        onChange={(e) => onReciterName(e.target.value)}
+      />
+      <div className="row">
+        <Button variant="secondary" pendingLabel={t(lang, "choosing")} onClick={onPickFolder}>{t(lang, "folderPath")}</Button>
+        <Button variant="secondary" pendingLabel={t(lang, "importing")} onClick={onAddReciter}>{t(lang, "import")}</Button>
+      </div>
+      {folderPath && <div className="muted">{folderPath}</div>}
 
-      <section className="settings">
-        <h3>{t(lang, "addSurahs")}</h3>
-        <button onClick={onPickFiles}>{t(lang, "filePaths")}</button>
-        {filePaths && <div className="muted">{filePaths}</div>}
-        <button onClick={onImportSurahs}>{t(lang, "import")}</button>
-        {importMsg && <div className="muted">{importMsg}</div>}
-      </section>
+      <h4>{t(lang, "addSurahs")}</h4>
+      <div className="row">
+        <Button variant="secondary" pendingLabel={t(lang, "choosing")} onClick={onPickFiles}>{t(lang, "filePaths")}</Button>
+        <Button variant="secondary" pendingLabel={t(lang, "importing")} onClick={onImportSurahs}>{t(lang, "import")}</Button>
+      </div>
+      {filePaths && <div className="muted">{filePaths}</div>}
+      {importMsg && <div className="muted">{importMsg}</div>}
 
-      <section className="settings">
-        <h3>{t(lang, "importTiming")}</h3>
-        <button onClick={onPickTiming}>{t(lang, "importTiming")}</button>
-      </section>
-    </>
+      <h4>{t(lang, "importTiming")}</h4>
+      <div className="row">
+        <Button variant="secondary" pendingLabel={t(lang, "importing")} onClick={onPickTiming}>{t(lang, "importTiming")}</Button>
+      </div>
+    </div>
   );
 }

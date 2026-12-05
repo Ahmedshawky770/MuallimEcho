@@ -2,6 +2,7 @@ import { t, type Lang } from "../i18n";
 import { surahMatches } from "../lib/quran";
 import type { Surah } from "../types";
 import NumberField from "../NumberField";
+import Button from "./Button";
 
 type Props = {
   lang: Lang;
@@ -17,11 +18,6 @@ type Props = {
   onTo: (v: number) => void;
   selectedSurah?: Surah;
   onPlay: () => void;
-  onPause: () => void;
-  onResume: () => void;
-  onStop: () => void;
-  onPrev: () => void;
-  onNext: () => void;
   onRestartAyah: () => void;
   onCalibrate: () => void;
   onTimingCalib: () => void;
@@ -32,8 +28,7 @@ export default function ControlsPanel(props: Props) {
   const {
     lang, surahSearch, onSearch, surah, onSelectSurah, surahs, downloaded,
     from, onFrom, to, onTo, selectedSurah,
-    onPlay, onPause, onResume, onStop, onPrev, onNext, onRestartAyah,
-    onCalibrate, onTimingCalib, onToggleLang,
+    onPlay, onRestartAyah, onCalibrate, onTimingCalib, onToggleLang,
   } = props;
   const maxAyah = selectedSurah?.ayah_count ?? 1;
   return (
@@ -57,16 +52,11 @@ export default function ControlsPanel(props: Props) {
       </label>
       <NumberField label={t(lang, "from")} value={from} min={1} max={maxAyah} onCommit={onFrom} />
       <NumberField label={t(lang, "to")} value={to} min={1} max={maxAyah} onCommit={onTo} />
-      <button onClick={onPlay}>{t(lang, "play")}</button>
-      <button onClick={onPause}>{t(lang, "pause")}</button>
-      <button onClick={onResume}>{t(lang, "resume")}</button>
-      <button onClick={onStop}>{t(lang, "stop")}</button>
-      <button onClick={onPrev}>{t(lang, "prev")}</button>
-      <button onClick={onNext}>{t(lang, "next")}</button>
-      <button onClick={onRestartAyah}>{t(lang, "restart")}</button>
-      <button onClick={onCalibrate}>{t(lang, "calibrate")}</button>
-      <button onClick={onTimingCalib}>{t(lang, "timingCalib")}</button>
-      <button onClick={onToggleLang}>{lang === "ar" ? "EN" : "AR"}</button>
+      <Button variant="primary" pendingLabel={t(lang, "preparing")} onClick={onPlay}>{t(lang, "play")}</Button>
+      <Button variant="secondary" pendingLabel={t(lang, "preparing")} onClick={onRestartAyah}>{t(lang, "restart")}</Button>
+      <Button variant="secondary" onClick={onCalibrate}>{t(lang, "calibrate")}</Button>
+      <Button variant="secondary" onClick={onTimingCalib}>{t(lang, "timingCalib")}</Button>
+      <Button variant="ghost" onClick={onToggleLang}>{lang === "ar" ? "EN" : "AR"}</Button>
     </section>
   );
 }

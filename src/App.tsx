@@ -6,7 +6,7 @@ import { t, type Lang } from "./i18n";
 import type {
   AyahText,
   Bookmark,
-  ImportResult,
+  ImportDone,
   Reciter,
   Settings,
   Surah,
@@ -20,6 +20,7 @@ import MushafView from "./components/MushafView";
 import HomeView from "./components/HomeView";
 import TrimCalibration from "./components/TrimCalibration";
 import TimingCalibration from "./components/TimingCalibration";
+import Toast, { type ToastData, type ToastKind } from "./components/Toast";
 
 export default function App() {
   const [surahs, setSurahs] = useState<Surah[]>([]);
@@ -29,9 +30,12 @@ export default function App() {
   const [rangeRepeat, setRangeRepeat] = useState(1);
   const [volume, setVolume] = useState(1.0);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [paused, setPaused] = useState(false);
   const [showText, setShowText] = useState(true);
   const [lang, setLang] = useState<Lang>("ar");
   const [error, setError] = useState("");
+  const [toast, setToast] = useState<ToastData | null>(null);
+  const notify = (msg: string, kind: ToastKind = "ok") => setToast({ id: Date.now(), msg, kind });
 
   // navigation
   const [tab, setTab] = useState<Tab>("home");
@@ -69,7 +73,34 @@ export default function App() {
   const [timingCalib, setTimingCalib] = useState(false);
   const [timing, setTiming] = useState<Timing | null>(null);
 
-  const playback = usePlaybackEvents({ showText, lang, setError, setDownloadStatus });
+  // Fired by the backend once a background download finishes.
+  const handleDownloadDone = () => {
+    setDownloadStatus("");
+    notify(t(lang, "downloadDone"));
+    invoke<number[]>("get_downloaded_surahs", { reciterId }).then(setDownloaded).catch(() => {});
+  };
+
+  // Fired by the backend once a background import finishes.
+  const handleImportDone = (r: ImportDone) => {
+    invoke<Reciter[]>("get_reciters").then(setReciters).catch(() => {});
+    if (r.kind === "add") {
+      setReciterId(r.reciter_id);
+      setReciterName("");
+      setFolderPath("");
+    }
+    setImportMsg(
+      `${t(lang, r.kind === "add" ? "reciterAdded" : "imported")} (${t(lang, "imported")}: ${r.imported}, ${t(lang, "skipped")}: ${r.skipped})`,
+    );
+  };
+
+  const playback = usePlaybackEvents({
+    showText,
+    lang,
+    setError,
+    setDownloadStatus,
+    onDownloadDone: handleDownloadDone,
+    onImportDone: handleImportDone,
+  });
   const { phase, elapsed, totalMs, prep, current, text, markPreparing, reset } = playback;
 
   useEffect(() => {
@@ -143,70 +174,76 @@ export default function App() {
 
   const startRange = (s: number, f: number, tt: number) => {
     setError("");
+    setPaused(false);
     markPreparing();
-    invoke("play_range", { req: { surah: s, from: f, to: tt, range_repeat: rangeRepeat, volume, reciter_id: reciterId } })
+    return invoke("play_range", { req: { surah: s, from: f, to: tt, range_repeat: rangeRepeat, volume, reciter_id: reciterId } })
       .catch((e) => setError(String(e)));
   };
 
   const play = () => startRange(surah, from, to);
   const playAyah = (a: number) => startRange(surah, a, a);
 
-  const isPlaying = phase === "listen" || phase === "repeat";
+  const isPlaying = (phase === "listen" || phase === "repeat") && !paused;
 
   const stopPlayback = () => {
-    transport("stop");
+    setPaused(false);
     reset();
+    return transport("stop");
   };
 
   const restartSurah = () => startRange(surah, 1, selectedSurah?.ayah_count ?? to);
 
   const toggleSurah = () => {
     if (isPlaying) {
-      stopPlayback();
-    } else {
-      const startAyah = current?.surah === surah ? Math.max(1, current.ayah) : 1;
-      startRange(surah, startAyah, selectedSurah?.ayah_count ?? to);
+      return stopPlayback();
     }
+    const startAyah = current?.surah === surah ? Math.max(1, current.ayah) : 1;
+    return startRange(surah, startAyah, selectedSurah?.ayah_count ?? to);
   };
 
   const transport = (cmd: "pause" | "resume" | "stop") => {
-    invoke(cmd).catch((e) => setError(String(e)));
+    if (cmd === "pause") setPaused(true);
+    else if (cmd === "resume") setPaused(false);
+    return invoke(cmd).catch((e) => setError(String(e)));
   };
 
   const nextAyah = () => {
     if (!current) return;
     const n = current.ayah + 1;
-    if (n <= to) startRange(current.surah, n, to);
-    else invoke("stop").catch(() => {});
+    if (n <= to) return startRange(current.surah, n, to);
+    return invoke("stop").catch(() => {});
   };
 
   const prevAyah = () => {
     if (!current) return;
     const p = Math.max(from, current.ayah - 1);
-    startRange(current.surah, p, to);
+    return startRange(current.surah, p, to);
   };
 
   const restartAyah = () => {
     if (!current) return;
-    startRange(current.surah, current.ayah, current.ayah);
+    return startRange(current.surah, current.ayah, current.ayah);
   };
 
   const saveSettings = (next: Settings) => {
     setSettings(next);
-    invoke("set_settings", { settings: next }).catch((e) => setError(String(e)));
+    return invoke("set_settings", { settings: next }).catch((e) => setError(String(e)));
   };
 
   const changeVolume = (v: number) => {
     setVolume(v);
     // Apply live so a change during playback takes effect immediately instead of
     // only on the next PlaySequence.
-    invoke("set_volume", { volume: v }).catch((e) => setError(String(e)));
+    return invoke("set_volume", { volume: v }).catch((e) => setError(String(e)));
   };
 
   const saveTiming = () => {
     if (!timing) return;
-    invoke("save_timing", { reciterId, timing })
-      .then(() => setTimingCalib(false))
+    return invoke("save_timing", { reciterId, timing })
+      .then(() => {
+        setTimingCalib(false);
+        notify(t(lang, "timingsSaved"));
+      })
       .catch((e) => setError(String(e)));
   };
 
@@ -219,53 +256,49 @@ export default function App() {
   };
 
   const saveTrim = () => {
-    invoke("calibrate_trim", {
+    return invoke("calibrate_trim", {
       surah: calibSurah,
       ayah: calibAyah,
       speechStartMs: startMs,
       speechEndMs: endMs,
       reciterId,
     })
-      .then(() => setCalib(false))
+      .then(() => {
+        setCalib(false);
+        notify(t(lang, "trimSaved"));
+      })
       .catch((e) => setError(String(e)));
   };
 
+  // Downloads run in the background (spawn-and-return); progress arrives via
+  // `download_progress` and completion via `download_done` (see handleDownloadDone).
   const doDownloadSurah = () => {
     setDownloadStatus(t(lang, "downloading"));
-    invoke("download_surah", { surah, reciterId })
-      .then(() => {
-        setDownloadStatus("");
-        return invoke<number[]>("get_downloaded_surahs", { reciterId }).then(setDownloaded);
-      })
-      .catch((e) => {
-        setError(String(e));
-        setDownloadStatus("");
-      });
+    return invoke("download_surah", { surah, reciterId }).catch((e) => {
+      setError(String(e));
+      setDownloadStatus("");
+    });
   };
 
   const doDownloadAll = () => {
     setDownloadStatus(t(lang, "downloading"));
-    invoke("download_all", { reciterId })
-      .then(() => {
-        setDownloadStatus("");
-        return invoke<number[]>("get_downloaded_surahs", { reciterId }).then(setDownloaded);
-      })
-      .catch((e) => {
-        setError(String(e));
-        setDownloadStatus("");
-      });
+    return invoke("download_all", { reciterId }).catch((e) => {
+      setError(String(e));
+      setDownloadStatus("");
+    });
   };
 
   const refreshStorage = () => {
-    invoke<number>("storage_size").then(setStorageBytes).catch((e) => setError(String(e)));
+    return invoke<number>("storage_size").then(setStorageBytes).catch((e) => setError(String(e)));
   };
 
   const deleteAudio = () => {
     if (!window.confirm(t(lang, "deleteConfirm"))) return;
-    invoke("delete_audio")
+    return invoke("delete_audio")
       .then(() => {
         setStorageBytes(0);
         setDownloadStatus("");
+        notify(t(lang, "audioDeleted"));
       })
       .catch((e) => setError(String(e)));
   };
@@ -298,30 +331,23 @@ export default function App() {
       if (!file || !reciterId) return;
       const res = await invoke<Timing>("import_timing", { reciterId, path: String(file) });
       setImportMsg(`${t(lang, "timingImported")} (${t(lang, "surah")} ${res.surah}, ${res.ayahs.length} ${t(lang, "ayah")})`);
+      notify(t(lang, "timingImported"));
     } catch (e) {
       setError(String(e));
     }
   };
 
+  // Imports run in the background (spawn-and-return); completion arrives via
+  // `import_done` (see handleImportDone).
   const doAddReciter = () => {
     if (!reciterName.trim() || !folderPath.trim()) return;
     setImportMsg(`${t(lang, "import")}…`);
-    invoke<ImportResult>("add_reciter", { name: reciterName.trim(), folder: folderPath.trim() })
-      .then((res) => {
-        setImportMsg(
-          `${t(lang, "reciterAdded")} (${t(lang, "imported")}: ${res.imported}, ${t(lang, "skipped")}: ${res.skipped})`,
-        );
-        setReciterName("");
-        setFolderPath("");
-        return invoke<Reciter[]>("get_reciters").then((list) => {
-          setReciters(list);
-          setReciterId(res.reciter_id);
-        });
-      })
-      .catch((e) => {
+    return invoke("add_reciter", { name: reciterName.trim(), folder: folderPath.trim() }).catch(
+      (e) => {
         setError(String(e));
         setImportMsg("");
-      });
+      },
+    );
   };
 
   const doImportSurahs = () => {
@@ -337,15 +363,10 @@ export default function App() {
     paths = paths.map((p) => p.trim()).filter(Boolean);
     if (paths.length === 0) return;
     setImportMsg(`${t(lang, "import")}…`);
-    invoke<ImportResult>("import_surahs", { reciterId, paths })
-      .then((res) => {
-        setImportMsg(`${t(lang, "imported")}: ${res.imported}, ${t(lang, "skipped")}: ${res.skipped}`);
-        setFilePaths("");
-      })
-      .catch((e) => {
-        setError(String(e));
-        setImportMsg("");
-      });
+    return invoke("import_surahs", { reciterId, paths }).catch((e) => {
+      setError(String(e));
+      setImportMsg("");
+    });
   };
 
   const doDeleteReciter = () => {
@@ -353,21 +374,23 @@ export default function App() {
     const rec = reciters.find((r) => r.id === reciterId);
     if (rec?.builtin || rec?.preset) return;
     if (!window.confirm(`${t(lang, "deleteReciter")}؟`)) return;
-    invoke("delete_reciter", { reciterId })
+    return invoke("delete_reciter", { reciterId })
       .then(() =>
         invoke<Reciter[]>("get_reciters").then((list) => {
           setReciters(list);
           setReciterId(list[0]?.id ?? "");
         }),
       )
+      .then(() => notify(t(lang, "reciterDeleted")))
       .catch((e) => setError(String(e)));
   };
 
   const addBookmark = () => {
     if (!current) return;
-    invoke("add_bookmark", { surah: current.surah, ayah: current.ayah, note })
+    return invoke("add_bookmark", { surah: current.surah, ayah: current.ayah, note })
       .then(() => {
         setNote("");
+        notify(t(lang, "bookmarkAdded"));
         return invoke<Bookmark[]>("get_bookmarks").then(setBookmarks);
       })
       .catch((e) => setError(String(e)));
@@ -375,49 +398,59 @@ export default function App() {
 
   const clearBookmarks = () => {
     if (!window.confirm(`${t(lang, "deleteBookmarks")}؟`)) return;
-    invoke("delete_bookmarks")
-      .then(() => setBookmarks([]))
+    return invoke("delete_bookmarks")
+      .then(() => {
+        setBookmarks([]);
+        notify(t(lang, "bookmarksCleared"));
+      })
       .catch((e) => setError(String(e)));
   };
 
   const removeBookmark = (i: number) => {
-    invoke("delete_bookmark", { index: i })
+    return invoke("delete_bookmark", { index: i })
       .then(() => invoke<Bookmark[]>("get_bookmarks").then(setBookmarks))
+      .then(() => notify(t(lang, "bookmarkRemoved")))
       .catch((e) => setError(String(e)));
   };
 
   if (timingCalib) {
     return (
-      <TimingCalibration
-        lang={lang}
-        error={error}
-        surah={surah}
-        onSurah={setSurah}
-        timing={timing}
-        onUpdate={updateTiming}
-        onBack={() => setTimingCalib(false)}
-        onSave={saveTiming}
-      />
+      <>
+        <TimingCalibration
+          lang={lang}
+          error={error}
+          surah={surah}
+          onSurah={setSurah}
+          timing={timing}
+          onUpdate={updateTiming}
+          onBack={() => setTimingCalib(false)}
+          onSave={saveTiming}
+        />
+        <Toast toast={toast} onClose={() => setToast(null)} />
+      </>
     );
   }
 
   if (calib) {
     return (
-      <TrimCalibration
-        lang={lang}
-        error={error}
-        surah={calibSurah}
-        ayah={calibAyah}
-        onSurah={setCalibSurah}
-        onAyah={setCalibAyah}
-        startMs={startMs}
-        endMs={endMs}
-        onStartMs={setStartMs}
-        onEndMs={setEndMs}
-        trim={trim}
-        onBack={() => setCalib(false)}
-        onSave={saveTrim}
-      />
+      <>
+        <TrimCalibration
+          lang={lang}
+          error={error}
+          surah={calibSurah}
+          ayah={calibAyah}
+          onSurah={setCalibSurah}
+          onAyah={setCalibAyah}
+          startMs={startMs}
+          endMs={endMs}
+          onStartMs={setStartMs}
+          onEndMs={setEndMs}
+          trim={trim}
+          onBack={() => setCalib(false)}
+          onSave={saveTrim}
+        />
+        <Toast toast={toast} onClose={() => setToast(null)} />
+      </>
     );
   }
 
@@ -465,11 +498,6 @@ export default function App() {
             to={to}
             onTo={setTo}
             onPlay={play}
-            onPause={() => transport("pause")}
-            onResume={() => transport("resume")}
-            onStop={stopPlayback}
-            onPrev={prevAyah}
-            onNext={nextAyah}
             onRestartAyah={restartAyah}
             settings={settings}
             onSaveSettings={saveSettings}
@@ -512,10 +540,25 @@ export default function App() {
         )}
       </main>
 
-      <NowBar lang={lang} phase={phase} prep={prep} current={current} elapsed={elapsed} totalMs={totalMs} />
+      <NowBar
+        lang={lang}
+        phase={phase}
+        prep={prep}
+        current={current}
+        elapsed={elapsed}
+        totalMs={totalMs}
+        isPlaying={isPlaying}
+        paused={paused}
+        onPrev={prevAyah}
+        onPlay={play}
+        onPause={() => transport("pause")}
+        onResume={() => transport("resume")}
+        onNext={nextAyah}
+      />
       {showText && text && <div className="nowtext">{text}</div>}
 
       <TabBar lang={lang} tab={tab} onChange={setTab} />
+      <Toast toast={toast} onClose={() => setToast(null)} />
     </div>
   );
 }

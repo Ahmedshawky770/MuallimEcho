@@ -64,6 +64,13 @@ export type ImportResult = {
   skipped: number;
 };
 
+export type ImportDone = {
+  kind: "add" | "import";
+  reciter_id: string;
+  imported: number;
+  skipped: number;
+};
+
 export type AyahTiming = {
   ayah: number;
   start_ms: number;

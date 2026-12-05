@@ -187,6 +187,7 @@ header h1 { margin: 0; font-size: 22px; line-height: 1.4; color: var(--accent); 
   cursor: pointer;
 }
 .mushaf-tools button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.mushaf-tools .surah-play { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-size: 16px; line-height: 1; }
 .surah-strip {
   display: flex;
   gap: 8px;
@@ -261,3 +262,8 @@ header h1 { margin: 0; font-size: 22px; line-height: 1.4; color: var(--accent); 
   white-space: nowrap;
 }
 .ayah-play:hover { background: var(--accent); color: var(--accent-ink); }
+
+.bookmarks { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.bookmarks li { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.bookmarks .bm-del { border: none; background: transparent; color: #DC2626; font-size: 18px; font-weight: 700; cursor: pointer; line-height: 1; padding: 2px 8px; border-radius: 8px; }
+.bookmarks .bm-del:hover { background: #FEE2E2; }

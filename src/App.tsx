@@ -237,6 +237,26 @@ export default function App() {
 
   const playAyah = (a: number) => startRange(surah, a, a);
 
+  const isPlaying = phase === "listen" || phase === "repeat";
+
+  const stopPlayback = () => {
+    transport("stop");
+    playbackRef.current = null;
+    setElapsed(0);
+    setPhase("idle");
+  };
+
+  const restartSurah = () => startRange(surah, 1, selectedSurah?.ayah_count ?? to);
+
+  const toggleSurah = () => {
+    if (isPlaying) {
+      stopPlayback();
+    } else {
+      const startAyah = current?.surah === surah ? Math.max(1, current.ayah) : 1;
+      startRange(surah, startAyah, selectedSurah?.ayah_count ?? to);
+    }
+  };
+
   const transport = (cmd: "pause" | "resume" | "stop") => {
     invoke(cmd).catch((e) => setError(String(e)));
   };
@@ -441,6 +461,19 @@ export default function App() {
       .catch((e) => setError(String(e)));
   };
 
+  const clearBookmarks = () => {
+    if (!window.confirm(`${t(lang, "deleteBookmarks")}؟`)) return;
+    invoke("delete_bookmarks")
+      .then(() => setBookmarks([]))
+      .catch((e) => setError(String(e)));
+  };
+
+  const removeBookmark = (i: number) => {
+    invoke("delete_bookmark", { index: i })
+      .then(() => invoke<Bookmark[]>("get_bookmarks").then(setBookmarks))
+      .catch((e) => setError(String(e)));
+  };
+
   if (timingCalib) {
     return (
       <div className="app">
@@ -523,6 +556,10 @@ export default function App() {
               ))}
             </select>
             <div className="mushaf-tools">
+              <button className="surah-play" aria-label={isPlaying ? t(lang, "stop") : t(lang, "play")} onClick={toggleSurah}>
+                {isPlaying ? "■" : "▶"}
+              </button>
+              <button aria-label={t(lang, "restart")} onClick={restartSurah}>↻</button>
               <button onClick={() => setFontScale((v) => Math.max(0.7, +(v - 0.1).toFixed(2)))}>A−</button>
               <button onClick={() => setFontScale((v) => Math.min(1.8, +(v + 0.1).toFixed(2)))}>A+</button>
             </div>
@@ -584,7 +621,7 @@ export default function App() {
         <button onClick={play}>{t(lang, "play")}</button>
         <button onClick={() => transport("pause")}>{t(lang, "pause")}</button>
         <button onClick={() => transport("resume")}>{t(lang, "resume")}</button>
-        <button onClick={() => transport("stop")}>{t(lang, "stop")}</button>
+        <button onClick={stopPlayback}>{t(lang, "stop")}</button>
         <button onClick={prevAyah}>{t(lang, "prev")}</button>
         <button onClick={nextAyah}>{t(lang, "next")}</button>
         <button onClick={restartAyah}>{t(lang, "restart")}</button>
@@ -726,6 +763,7 @@ export default function App() {
             onChange={(e) => setNote(e.target.value)}
           />
           <button onClick={addBookmark} disabled={!current}>{t(lang, "addBookmark")}</button>
+          <button onClick={clearBookmarks} disabled={bookmarks.length === 0}>{t(lang, "deleteBookmarks")}</button>
         </div>
         {bookmarks.length === 0 ? (
           <div className="muted">{t(lang, "noBookmarks")}</div>
@@ -733,8 +771,11 @@ export default function App() {
           <ul className="bookmarks">
             {bookmarks.map((b, i) => (
               <li key={`${b.surah}:${b.ayah}:${i}`}>
-                {t(lang, "surah")} {b.surah} {t(lang, "ayah")} {b.ayah}
-                {b.note ? ` — ${b.note}` : ""}
+                <button className="bm-del" aria-label="×" onClick={() => removeBookmark(i)}>×</button>
+                <span>
+                  {surahs.find((s) => s.number === b.surah)?.name_ar.replace(/^سُورَةُ\s*/, "") ?? b.surah} — {t(lang, "ayah")} {b.ayah}
+                  {b.note ? ` — ${b.note}` : ""}
+                </span>
               </li>
             ))}
           </ul>
@@ -751,7 +792,8 @@ export default function App() {
 
       <div className="nowbar">
         <span className="phase-label">
-          {phase === "listen" ? t(lang, "listen")
+          {phase === "idle" ? ""
+            : phase === "listen" ? t(lang, "listen")
             : phase === "repeat" ? t(lang, "repeat")
             : phase === "preparing" ? `${t(lang, "preparing")}${prep && prep.total > 0 ? ` (${prep.prepared}/${prep.total})` : ""}`
             : phase === "finished" ? t(lang, "finished")

@@ -667,6 +667,20 @@ pub fn add_bookmark(surah: u16, ayah: u16, note: String) -> AppResult<()> {
 }
 
 #[tauri::command]
+pub fn delete_bookmarks() -> AppResult<()> {
+    storage::save_json(&storage::bookmarks_path(), &Vec::<storage::Bookmark>::new())
+}
+
+#[tauri::command]
+pub fn delete_bookmark(index: usize) -> AppResult<()> {
+    let mut bms: Vec<storage::Bookmark> = storage::load_json(&storage::bookmarks_path());
+    if index < bms.len() {
+        bms.remove(index);
+    }
+    storage::save_json(&storage::bookmarks_path(), &bms)
+}
+
+#[tauri::command]
 pub async fn download_surah(
     state: State<'_, AppState>,
     surah: u16,

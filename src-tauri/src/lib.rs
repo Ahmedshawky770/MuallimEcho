@@ -47,6 +47,8 @@ pub fn run() {
             commands::stop,
             commands::get_bookmarks,
             commands::add_bookmark,
+            commands::delete_bookmarks,
+            commands::delete_bookmark,
             commands::download_surah,
             commands::download_all,
             commands::delete_audio,

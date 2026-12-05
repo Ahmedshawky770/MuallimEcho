@@ -1,0 +1,158 @@
+import { t, type Lang } from "../i18n";
+import type { Bookmark, CurrentAyah, Reciter, Settings, Surah } from "../types";
+import ControlsPanel from "./ControlsPanel";
+import SettingsPanel from "./SettingsPanel";
+import LibraryPanel from "./LibraryPanel";
+import DataPanel from "./DataPanel";
+import BookmarksPanel from "./BookmarksPanel";
+
+type Props = {
+  lang: Lang;
+  onToggleLang: () => void;
+
+  surahs: Surah[];
+  surah: number;
+  onSelectSurah: (n: number) => void;
+  surahSearch: string;
+  onSearch: (q: string) => void;
+  downloaded: number[];
+  selectedSurah?: Surah;
+
+  from: number;
+  onFrom: (v: number) => void;
+  to: number;
+  onTo: (v: number) => void;
+  onPlay: () => void;
+  onPause: () => void;
+  onResume: () => void;
+  onStop: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onRestartAyah: () => void;
+
+  settings: Settings | null;
+  onSaveSettings: (s: Settings) => void;
+  rangeRepeat: number;
+  onRangeRepeat: (v: number) => void;
+  volume: number;
+  onVolume: (v: number) => void;
+  showText: boolean;
+  onShowText: (v: boolean) => void;
+
+  reciters: Reciter[];
+  reciterId: string;
+  onReciter: (id: string) => void;
+  onDeleteReciter: () => void;
+  reciterName: string;
+  onReciterName: (v: string) => void;
+  onPickFolder: () => void;
+  folderPath: string;
+  onAddReciter: () => void;
+  onPickFiles: () => void;
+  filePaths: string;
+  onImportSurahs: () => void;
+  importMsg: string;
+  onPickTiming: () => void;
+
+  onDownloadSurah: () => void;
+  onDownloadAll: () => void;
+  downloadStatus: string;
+  onRefreshStorage: () => void;
+  onDeleteAudio: () => void;
+  storageBytes: number | null;
+
+  bookmarks: Bookmark[];
+  current: CurrentAyah | null;
+  note: string;
+  onNote: (v: string) => void;
+  onAddBookmark: () => void;
+  onClearBookmarks: () => void;
+  onRemoveBookmark: (i: number) => void;
+
+  onCalibrate: () => void;
+  onTimingCalib: () => void;
+};
+
+export default function HomeView(props: Props) {
+  const { lang, onToggleLang, surahs, surah, onSelectSurah, selectedSurah } = props;
+  return (
+    <>
+      <ControlsPanel
+        lang={lang}
+        surahSearch={props.surahSearch}
+        onSearch={props.onSearch}
+        surah={surah}
+        onSelectSurah={onSelectSurah}
+        surahs={surahs}
+        downloaded={props.downloaded}
+        from={props.from}
+        onFrom={props.onFrom}
+        to={props.to}
+        onTo={props.onTo}
+        selectedSurah={selectedSurah}
+        onPlay={props.onPlay}
+        onPause={props.onPause}
+        onResume={props.onResume}
+        onStop={props.onStop}
+        onPrev={props.onPrev}
+        onNext={props.onNext}
+        onRestartAyah={props.onRestartAyah}
+        onCalibrate={props.onCalibrate}
+        onTimingCalib={props.onTimingCalib}
+        onToggleLang={onToggleLang}
+      />
+      <SettingsPanel
+        lang={lang}
+        settings={props.settings}
+        onSave={props.onSaveSettings}
+        rangeRepeat={props.rangeRepeat}
+        onRangeRepeat={props.onRangeRepeat}
+        volume={props.volume}
+        onVolume={props.onVolume}
+        showText={props.showText}
+        onShowText={props.onShowText}
+      />
+      <LibraryPanel
+        lang={lang}
+        reciters={props.reciters}
+        reciterId={props.reciterId}
+        onReciter={props.onReciter}
+        onDeleteReciter={props.onDeleteReciter}
+        reciterName={props.reciterName}
+        onReciterName={props.onReciterName}
+        onPickFolder={props.onPickFolder}
+        folderPath={props.folderPath}
+        onAddReciter={props.onAddReciter}
+        onPickFiles={props.onPickFiles}
+        filePaths={props.filePaths}
+        onImportSurahs={props.onImportSurahs}
+        importMsg={props.importMsg}
+        onPickTiming={props.onPickTiming}
+      />
+      <DataPanel
+        lang={lang}
+        onDownloadSurah={props.onDownloadSurah}
+        onDownloadAll={props.onDownloadAll}
+        downloadStatus={props.downloadStatus}
+        onRefreshStorage={props.onRefreshStorage}
+        onDeleteAudio={props.onDeleteAudio}
+        storageBytes={props.storageBytes}
+      />
+      <BookmarksPanel
+        lang={lang}
+        surahs={surahs}
+        bookmarks={props.bookmarks}
+        current={props.current}
+        note={props.note}
+        onNote={props.onNote}
+        onAdd={props.onAddBookmark}
+        onClear={props.onClearBookmarks}
+        onRemove={props.onRemoveBookmark}
+      />
+      <section className="settings">
+        <h3>{t(lang, "about")}</h3>
+        <p>{t(lang, "aboutText")}</p>
+      </section>
+    </>
+  );
+}

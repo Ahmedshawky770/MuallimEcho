@@ -64,8 +64,8 @@ remains.
 | # | Gap | Impact | Area |
 |---|-----|--------|------|
 | A | Full-file timed playback re-decodes from start per ayah | CPU/IO on very large surahs (memory is now O(1)) | player |
-| B | No E2E / UI-component tests (no DOM env installed) | Only pure-logic unit tests | tests |
 | D | Two `symphonia` versions build (rodio 0.5 + direct 0.6) | Benign build bloat; not safely removable without changing rodio | deps |
+| E | No full-app E2E harness (needs a built binary) | Component tests cover the tree, not the whole app | tests |
 
 ## Resolved (latest remediation pass)
 
@@ -80,6 +80,16 @@ remains.
 | 53 | No `LICENSE` file despite MIT declaration | `LICENSE` (MIT) added at repo root |
 | 54 | Unused 218 KB `logo.png` tracked in git | Removed |
 | 55 | New percent-mode behavior had no test | Added `percent_mode_disabled_uses_fixed_extra` + `percent_mode_floor_dominates_small_ayah` |
+
+## Resolved (comprehensive refactor pass)
+
+| # | Gap | Resolution |
+|---|-----|-----------|
+| 56 | `App.tsx` God component (820 lines, ~30 `useState`) | Split into `types.ts`, `lib/quran.ts`, `hooks/usePlaybackEvents.ts`, and `components/` (NowBar, TabBar, MushafView, HomeView + 5 panels, Trim/TimingCalibration). `App.tsx` is now a thin orchestrator |
+| 57 | Triple duplication in `commands.rs` preparation paths | New `PrepStream` (send/throttle/finish/fail) + `listen_silence_ms` shared by `prepare_timed_and_stream` / `prepare_full_and_stream` / `prepare_and_stream` |
+| 58 | `run_post` had 12 positional arguments | Bundled into `PlaybackState` struct; `run_post` now takes `&mut state` |
+| 59 | No DOM/component tests | Added jsdom + Testing Library; 23 frontend tests (was 7) covering helpers + components |
+| 60 | Frontend logic not unit-testable (entangled in the page) | Pure helpers moved to `lib/quran.ts` with dedicated tests |
 
 ## Summary
 

@@ -333,6 +333,7 @@ pub fn get_trim(
 /// Overrides are keyed by `"<reciter>:surah:ayah"` (or `"surah:ayah"` when the
 /// reciter id is empty, for backward compatibility) and always win, so manual
 /// calibration actually affects playback timing.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_trim(
     cache_path: &Path,
     overrides_path: &Path,

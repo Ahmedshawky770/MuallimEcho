@@ -112,6 +112,70 @@ impl PlayerHandle {
     }
 }
 
+/// Mutable playback state for the audio thread, bundled so the post-processing
+/// step takes a single `&mut` instead of a dozen loose arguments.
+struct PlaybackState {
+    playing: bool,
+    pass_count: u32,
+    prepared: Vec<PreparedAyah>,
+    next_append: usize,
+    all_prepared: bool,
+    was_empty: bool,
+    last_change: Instant,
+    /// Tracks how long the queue has been continuously empty, so a transient
+    /// `empty()` flicker between sources cannot be mistaken for end-of-pass.
+    empty_since: Option<Instant>,
+}
+
+impl PlaybackState {
+    fn new() -> Self {
+        Self {
+            playing: false,
+            pass_count: 0,
+            prepared: Vec::new(),
+            next_append: 0,
+            all_prepared: false,
+            was_empty: true,
+            last_change: Instant::now(),
+            empty_since: None,
+        }
+    }
+
+    /// Begin a fresh sequence (called on `PlaySequence`).
+    fn reset(&mut self, was_empty: bool) {
+        self.pass_count = 0;
+        self.prepared.clear();
+        self.next_append = 0;
+        self.all_prepared = false;
+        self.playing = true;
+        self.was_empty = was_empty;
+        self.last_change = Instant::now();
+        self.empty_since = None;
+    }
+
+    /// Stop the current sequence (called on `Stop`).
+    fn stop(&mut self) {
+        self.playing = false;
+        self.prepared.clear();
+        self.next_append = 0;
+        self.empty_since = None;
+    }
+
+    /// Append every prepared ayah not yet queued, in order. Updates
+    /// `last_change` only when something was actually appended, so an idle queue
+    /// can still trip the wall-clock guard.
+    fn drain(&mut self, player: &rodio::Player, app: &AppHandle) {
+        if self.next_append >= self.prepared.len() {
+            return;
+        }
+        while self.next_append < self.prepared.len() {
+            append_prepared(player, app, &self.prepared[self.next_append]);
+            self.next_append += 1;
+        }
+        self.last_change = Instant::now();
+    }
+}
+
 fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
     use rodio::stream::DeviceSinkBuilder;
     let sink = match DeviceSinkBuilder::open_default_sink() {
@@ -126,28 +190,16 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
     let player = rodio::Player::connect_new(sink.mixer());
     let stopped = Arc::new(AtomicBool::new(false));
 
-    // Playback state machine.
     let mut passes: Option<u32> = None;
-    let mut pass_count = 0u32;
-    let mut prepared: Vec<PreparedAyah> = Vec::new();
-    let mut next_append = 0usize;
-    let mut all_prepared = false;
-    let mut playing = false;
-    let mut was_empty = true;
-    let mut last_change = Instant::now();
     let mut current_gen = 0u64;
-    // Tracks how long the queue has been continuously empty, so a transient
-    // `empty()` flicker between sources cannot be mistaken for end-of-pass.
-    let mut empty_since: Option<Instant> = None;
+    let mut state = PlaybackState::new();
 
     loop {
         let msg = match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => {
                 // fall through to post-processing (completion / guard)
-                run_post(&player, &app, &stopped, &mut playing, &mut pass_count, passes,
-                    &prepared, &mut next_append, all_prepared, &mut was_empty, &mut last_change,
-                    &mut empty_since);
+                run_post(&player, &app, &stopped, passes, &mut state);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
@@ -169,20 +221,13 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
                     } else {
                         Some(range_repeat)
                     };
-                    pass_count = 0;
-                    prepared.clear();
-                    next_append = 0;
-                    all_prepared = false;
-                    playing = true;
                     current_gen = generation;
-                    was_empty = player.empty();
-                    last_change = Instant::now();
-                    empty_since = None;
+                    state.reset(player.empty());
                 }
                 Cmd::PrepDone { generation } => {
-                    if playing && generation == current_gen {
-                        all_prepared = true;
-                        last_change = Instant::now();
+                    if state.playing && generation == current_gen {
+                        state.all_prepared = true;
+                        state.last_change = Instant::now();
                     }
                 }
                 Cmd::Pause => player.pause(),
@@ -191,10 +236,7 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
                 Cmd::Stop => {
                     stopped.store(true, Ordering::SeqCst);
                     player.stop();
-                    playing = false;
-                    prepared.clear();
-                    next_append = 0;
-                    empty_since = None;
+                    state.stop();
                 }
                 Cmd::Shutdown => {
                     stopped.store(true, Ordering::SeqCst);
@@ -204,97 +246,74 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
             },
             EngineMsg::Prepared(pa) => {
                 if pa.generation == current_gen {
-                    prepared.push(pa);
-                    if playing {
-                        while next_append < prepared.len() {
-                            append_prepared(&player, &app, &prepared[next_append]);
-                            next_append += 1;
-                        }
-                        last_change = Instant::now();
+                    state.prepared.push(pa);
+                    if state.playing {
+                        state.drain(&player, &app);
                     }
                 }
             }
         }
 
-        run_post(&player, &app, &stopped, &mut playing, &mut pass_count, passes,
-            &prepared, &mut next_append, all_prepared, &mut was_empty, &mut last_change,
-            &mut empty_since);
+        run_post(&player, &app, &stopped, passes, &mut state);
     }
 }
 
 /// Append every prepared ayah that is not yet queued, in order.
-#[allow(clippy::too_many_arguments)]
 fn run_post(
     player: &rodio::Player,
     app: &AppHandle,
     stopped: &Arc<AtomicBool>,
-    playing: &mut bool,
-    pass_count: &mut u32,
     passes: Option<u32>,
-    prepared: &[PreparedAyah],
-    next_append: &mut usize,
-    all_prepared: bool,
-    was_empty: &mut bool,
-    last_change: &mut Instant,
-    empty_since: &mut Option<Instant>,
+    state: &mut PlaybackState,
 ) {
-    if !*playing {
+    if !state.playing {
         return;
     }
 
     // Keep the queue topped up in case prepared items arrived while not playing.
-    if *next_append < prepared.len() {
-        while *next_append < prepared.len() {
-            append_prepared(player, app, &prepared[*next_append]);
-            *next_append += 1;
-        }
-        *last_change = Instant::now();
-    }
+    state.drain(player, app);
 
     let empty = player.empty();
-    if empty != *was_empty {
-        *was_empty = empty;
-        *last_change = Instant::now();
+    if empty != state.was_empty {
+        state.was_empty = empty;
+        state.last_change = Instant::now();
     }
 
     // Nothing could be prepared (e.g. all downloads failed): finish instead of
     // spinning forever.
-    if all_prepared && prepared.is_empty() {
-        *playing = false;
+    if state.all_prepared && state.prepared.is_empty() {
+        state.playing = false;
         let _ = app.emit("playback_finished", ());
         return;
     }
 
-    if all_prepared && *next_append == prepared.len() && empty {
+    if state.all_prepared && state.next_append == state.prepared.len() && empty {
         // Require the queue to stay empty for a short window before counting a
         // pass, so a momentary `empty()` between two sources is not a false pass.
         let now = Instant::now();
-        match *empty_since {
+        match state.empty_since {
             Some(since) if now.duration_since(since) >= Duration::from_millis(150) => {
-                *empty_since = None;
-                *pass_count += 1;
-                *last_change = now;
+                state.empty_since = None;
+                state.pass_count += 1;
+                state.last_change = now;
                 if let Some(n) = passes
-                    && *pass_count >= n
+                    && state.pass_count >= n
                 {
-                    *playing = false;
+                    state.playing = false;
                     let _ = app.emit("playback_finished", ());
                     return;
                 }
                 // Start the next pass: everything is already prepared, so this is fast.
-                *next_append = 0;
-                while *next_append < prepared.len() {
-                    append_prepared(player, app, &prepared[*next_append]);
-                    *next_append += 1;
-                }
+                state.next_append = 0;
+                state.drain(player, app);
                 player.play();
                 return;
             }
             Some(_) => { /* still within the stability window; wait */ }
-            None => *empty_since = Some(now),
+            None => state.empty_since = Some(now),
         }
     } else {
-        *empty_since = None;
+        state.empty_since = None;
     }
 
     // Wall-clock guard: only force-finish when the queue is empty and nothing
@@ -303,10 +322,13 @@ fn run_post(
     // here (that was the previous bug: any single source > 120 s was aborted).
     // An empty, unchanged queue for 120 s means preparation stalled (e.g. the
     // first download never arrived) — finish instead of spinning forever.
-    if empty && !PREP_ACTIVE.load(Ordering::SeqCst) && last_change.elapsed() > Duration::from_secs(120) {
+    if empty
+        && !PREP_ACTIVE.load(Ordering::SeqCst)
+        && state.last_change.elapsed() > Duration::from_secs(120)
+    {
         stopped.store(true, Ordering::SeqCst);
         player.stop();
-        *playing = false;
+        state.playing = false;
         let _ = app.emit("playback_finished", ());
     }
 }

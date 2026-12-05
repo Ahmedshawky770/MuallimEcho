@@ -71,7 +71,12 @@ MuallimEcho/
 ├── public/                     # Static assets copied to dist (fonts, icons)
 ├── src/                        # Frontend
 │   ├── main.tsx                # React root
-│   ├── App.tsx                 # Single-page UI (controls, phase, text, settings, calibration)
+│   ├── App.tsx                 # Thin orchestrator: state + IPC + screen switch
+│   ├── types.ts                # Shared DTO/state types
+│   ├── lib/quran.ts            # Pure text/time helpers (norm, stripBasmala, mmss)
+│   ├── hooks/usePlaybackEvents.ts # Event subscriptions + elapsed ticker
+│   ├── components/             # Presentational tree (MushafView, HomeView + panels, NowBar, TabBar, calibration screens)
+│   ├── NumberField.tsx         # Commit-on-blur numeric input
 │   ├── App.css                 # RTL-first styling + @font-face
 │   ├── index.css               # Global tokens / reset
 │   └── i18n.ts                 # ar/en string table + t()

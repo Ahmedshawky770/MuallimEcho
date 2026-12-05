@@ -293,6 +293,72 @@ pub async fn play_range(state: State<'_, AppState>, req: PlayRangeReq) -> AppRes
     Ok(())
 }
 
+/// Compute `(listen_ms, silence_ms)` for an analyzed ayah, falling back to the
+/// file's total duration when the detected speech span is empty.
+fn listen_silence_ms(trim: &TrimResult, settings: &TlSettings) -> (u64, u64) {
+    let mut d_sec = trim.speech_duration_ms() as f64 / 1000.0;
+    if d_sec <= 0.0 {
+        d_sec = trim.duration_ms as f64 / 1000.0;
+    }
+    let listen_ms = (d_sec * 1000.0) as u64;
+    let silence_ms = (silence_duration(d_sec, settings) * 1000.0) as u64;
+    (listen_ms, silence_ms)
+}
+
+/// Streams prepared ayahs to the player thread and emits throttled
+/// `playback_preparing` progress. Shared by all three preparation paths so the
+/// send/throttle/finish boilerplate lives in exactly one place.
+struct PrepStream {
+    app: tauri::AppHandle,
+    prep_tx: Sender<EngineMsg>,
+    total: u32,
+    prepared: u32,
+    generation: u64,
+}
+
+impl PrepStream {
+    fn new(app: tauri::AppHandle, prep_tx: Sender<EngineMsg>, total: u32, generation: u64) -> Self {
+        Self { app, prep_tx, total, prepared: 0, generation }
+    }
+
+    fn prepared(&self) -> u32 {
+        self.prepared
+    }
+
+    /// Send one prepared ayah. Returns `false` when the player thread is gone.
+    fn push(&mut self, pa: PreparedAyah) -> bool {
+        let (surah, ayah) = (pa.surah, pa.ayah);
+        if self.prep_tx.send(EngineMsg::Prepared(pa)).is_err() {
+            return false;
+        }
+        self.prepared += 1;
+        // Throttle UI updates: first, last, and every 10th ayah.
+        if self.prepared == 1 || self.prepared == self.total || self.prepared.is_multiple_of(10) {
+            let _ = self.app.emit(
+                "playback_preparing",
+                PreparingEvent { surah, ayah, prepared: self.prepared, total: self.total },
+            );
+        }
+        true
+    }
+
+    /// Emit a non-fatal error (playback continues with whatever was prepared).
+    fn error(&self, msg: String) {
+        let _ = self.app.emit("player_error", msg);
+    }
+
+    /// Emit an error and signal that no more ayahs are coming.
+    fn fail(&self, msg: String) {
+        self.error(msg);
+        self.finish();
+    }
+
+    /// Signal that no more ayahs are coming for this generation.
+    fn finish(&self) {
+        let _ = self.prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation: self.generation }));
+    }
+}
+
 /// Prepare and stream a whole-surah file split per ayah using a timing map.
 ///
 /// `play` is the already-filtered `(surah, ayah)` list (respecting the requested
@@ -308,19 +374,15 @@ async fn prepare_timed_and_stream(
 ) {
     let path = library::full_path(&reciter_id, timing.surah);
     let total = play.len() as u32;
-    let mut prepared = 0u32;
-    let mut missing: Vec<u16> = Vec::new();
+    let mut stream = PrepStream::new(app, prep_tx, total, generation);
     if !path.exists() {
-        let _ = app.emit(
-            "player_error",
-            format!(
-                "whole-surah audio for reciter '{}' surah {} is missing",
-                reciter_id, timing.surah
-            ),
-        );
-        let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
+        stream.fail(format!(
+            "whole-surah audio for reciter '{}' surah {} is missing",
+            reciter_id, timing.surah
+        ));
         return;
     }
+    let mut missing: Vec<u16> = Vec::new();
     for (s, a) in play {
         let Some(t) = timing.ayahs.iter().find(|t| t.ayah == a) else {
             missing.push(a);
@@ -339,36 +401,21 @@ async fn prepare_timed_and_stream(
             silence_ms,
             generation,
         };
-        if prep_tx.send(EngineMsg::Prepared(pa)).is_err() {
+        if !stream.push(pa) {
             return;
-        }
-        prepared += 1;
-        // Throttle UI updates: first, last, and every 10th ayah.
-        if prepared == 1 || prepared == total || prepared.is_multiple_of(10) {
-            let _ = app.emit(
-                "playback_preparing",
-                PreparingEvent {
-                    surah: s,
-                    ayah: a,
-                    prepared,
-                    total,
-                },
-            );
         }
     }
     if !missing.is_empty() {
         let list: Vec<String> = missing.iter().map(|a| a.to_string()).collect();
-        let _ = app.emit(
-            "player_error",
-            format!(
-                "reciter '{}' surah {} has no timing for ayah(s) [{}]",
-                reciter_id,
-                timing.surah,
-                list.join(", ")
-            ),
-        );
+        stream.fail(format!(
+            "reciter '{}' surah {} has no timing for ayah(s) [{}]",
+            reciter_id,
+            timing.surah,
+            list.join(", ")
+        ));
+        return;
     }
-    let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
+    stream.finish();
 }
 
 /// Prepare and stream a single whole-surah audio file (`NNN.mp3`).
@@ -387,29 +434,19 @@ async fn prepare_full_and_stream(
 ) {
     let path = library::full_path(&reciter_id, surah);
     let mut resolver = TrimResolver::load(&cache_path, &overrides_path);
+    let mut stream = PrepStream::new(app, prep_tx, 1, generation);
     let trim = match resolver.resolve(&path, &reciter_id, surah, 0, threshold, margin) {
         Ok(t) => t,
         Err(e) => {
             // Surface the failure instead of silently finishing: the user needs to
             // know why a whole-surah file produced no playback.
-            let _ = app.emit(
-                "player_error",
-                format!(
-                    "could not analyze whole-surah file for reciter '{reciter_id}' surah {surah}: {e}"
-                ),
-            );
-            let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
+            stream.fail(format!(
+                "could not analyze whole-surah file for reciter '{reciter_id}' surah {surah}: {e}"
+            ));
             return;
         }
     };
-    let d_sec = trim.speech_duration_ms() as f64 / 1000.0;
-    let d_sec = if d_sec <= 0.0 {
-        trim.duration_ms as f64 / 1000.0
-    } else {
-        d_sec
-    };
-    let listen_ms = (d_sec * 1000.0) as u64;
-    let silence_ms = (silence_duration(d_sec, &settings) * 1000.0) as u64;
+    let (listen_ms, silence_ms) = listen_silence_ms(&trim, &settings);
     let pa = PreparedAyah {
         surah,
         ayah: 1,
@@ -421,20 +458,12 @@ async fn prepare_full_and_stream(
         generation,
     };
     let _ = resolver.save(&cache_path);
-    let _ = prep_tx.send(EngineMsg::Prepared(pa));
-    let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
-    let _ = app.emit(
-        "playback_preparing",
-        PreparingEvent {
-            surah,
-            ayah: 1,
-            prepared: 1,
-            total: 1,
-        },
-    );
+    let _ = stream.push(pa);
+    stream.finish();
 }
 
 /// Download (with bounded concurrency) and trim-resolve every ayah in `seq`,
+/// streaming each ready descriptor to the player in order.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_and_stream(
     app: tauri::AppHandle,
@@ -450,6 +479,7 @@ async fn prepare_and_stream(
 ) {
     let mut resolver = TrimResolver::load(&cache_path, &overrides_path);
     let total = seq.len() as u32;
+    let mut stream = PrepStream::new(app, prep_tx, total, generation);
 
     // Phase 1: fetch the first HEAD_COUNT ayahs (within the from..to range)
     // first so even a 200-ayah surah starts playing quickly. Phase 2 (the
@@ -458,39 +488,24 @@ async fn prepare_and_stream(
     let head: Vec<(u16, u16)> = seq.iter().take(HEAD_COUNT).cloned().collect();
     let tail: Vec<(u16, u16)> = seq.iter().skip(HEAD_COUNT).cloned().collect();
 
-    let mut prepared = 0u32;
     let mut missing: Vec<(u16, u16)> = Vec::new();
-    prepared = match prepare_group(
-        &app, &prep_tx, &head, &mut resolver, &settings, threshold, margin, total,
-        prepared, &reciter_id, generation, &mut missing,
-    )
-    .await
+    if !prepare_group(&mut stream, &head, &mut resolver, &settings, threshold, margin, &reciter_id, &mut missing).await
     {
-        Some(p) => p,
-        None => return, // player thread is gone
-    };
-    if !tail.is_empty() {
-        prepared = match prepare_group(
-            &app, &prep_tx, &tail, &mut resolver, &settings, threshold, margin, total,
-            prepared, &reciter_id, generation, &mut missing,
-        )
-        .await
-        {
-            Some(p) => p,
-            None => return,
-        };
+        return; // player thread is gone
+    }
+    if !tail.is_empty()
+        && !prepare_group(&mut stream, &tail, &mut resolver, &settings, threshold, margin, &reciter_id, &mut missing).await
+    {
+        return;
     }
 
     let _ = resolver.save(&cache_path);
 
-    if prepared == 0 {
+    if stream.prepared() == 0 {
         let surah = seq.first().map(|&(s, _)| s).unwrap_or(0);
-        let _ = app.emit(
-            "player_error",
-            format!(
-                "no playable audio for reciter '{reciter_id}' surah {surah} (import per-ayah files named SSSAAA.mp3, or a whole file NNN.mp3 with NNN.json timings)"
-            ),
-        );
+        stream.error(format!(
+            "no playable audio for reciter '{reciter_id}' surah {surah} (import per-ayah files named SSSAAA.mp3, or a whole file NNN.mp3 with timings)"
+        ));
     } else if !missing.is_empty() {
         // Group missing ayahs by surah for a concise, actionable alert.
         let mut by_surah: std::collections::BTreeMap<u16, Vec<u16>> =
@@ -505,15 +520,12 @@ async fn prepare_and_stream(
                 format!("surah {s}: [{}]", list.join(", "))
             })
             .collect();
-        let _ = app.emit(
-            "player_error",
-            format!(
-                "reciter '{}' is missing {} ayah(s) -> {}",
-                reciter_id,
-                missing.len(),
-                parts.join("; ")
-            ),
-        );
+        stream.error(format!(
+            "reciter '{}' is missing {} ayah(s) -> {}",
+            reciter_id,
+            missing.len(),
+            parts.join("; ")
+        ));
     }
 
     // Best-effort prefetch of the next few ayahs for the following play.
@@ -525,30 +537,26 @@ async fn prepare_and_stream(
     }
 
     // Signal that no more ayahs are coming.
-    let _ = prep_tx.send(EngineMsg::Cmd(Cmd::PrepDone { generation }));
+    stream.finish();
 }
 
 /// Number of leading ayahs fetched in phase 1 before the rest stream in.
 const HEAD_COUNT: usize = 20;
 
 /// Download (bounded concurrency) and trim-resolve one group of ayahs, streaming
-/// each ready descriptor to the player in order. Returns the running `prepared`
-/// count, or `None` if the player thread has gone away.
+/// each ready descriptor to the player in order. Returns `false` if the player
+/// thread has gone away.
 #[allow(clippy::too_many_arguments)]
 async fn prepare_group(
-    app: &tauri::AppHandle,
-    prep_tx: &Sender<EngineMsg>,
+    stream: &mut PrepStream,
     group: &[(u16, u16)],
     resolver: &mut TrimResolver,
     settings: &TlSettings,
     threshold: f64,
     margin: u64,
-    total: u32,
-    mut prepared: u32,
     reciter_id: &str,
-    generation: u64,
     missing: &mut Vec<(u16, u16)>,
-) -> Option<u32> {
+) -> bool {
     // Start downloads for the group's missing ayahs with bounded concurrency;
     // each task is awaited in order below, preserving playback order.
     let sem = Arc::new(tokio::sync::Semaphore::new(4));
@@ -582,14 +590,7 @@ async fn prepare_group(
                 continue;
             }
         };
-        let d_sec = trim.speech_duration_ms() as f64 / 1000.0;
-        let d_sec = if d_sec <= 0.0 {
-            trim.duration_ms as f64 / 1000.0
-        } else {
-            d_sec
-        };
-        let listen_ms = (d_sec * 1000.0) as u64;
-        let silence_ms = (silence_duration(d_sec, settings) * 1000.0) as u64;
+        let (listen_ms, silence_ms) = listen_silence_ms(&trim, settings);
         let pa = PreparedAyah {
             surah: s,
             ayah: a,
@@ -598,25 +599,13 @@ async fn prepare_group(
             speech_dur_ms: trim.speech_duration_ms().max(1),
             listen_ms,
             silence_ms,
-            generation,
+            generation: stream.generation,
         };
-        if prep_tx.send(EngineMsg::Prepared(pa)).is_err() {
-            return None; // player thread is gone
-        }
-        prepared += 1;
-        if prepared == 1 || prepared == total || prepared.is_multiple_of(10) {
-            let _ = app.emit(
-                "playback_preparing",
-                PreparingEvent {
-                    surah: s,
-                    ayah: a,
-                    prepared,
-                    total,
-                },
-            );
+        if !stream.push(pa) {
+            return false; // player thread is gone
         }
     }
-    Some(prepared)
+    true
 }
 
 #[tauri::command]

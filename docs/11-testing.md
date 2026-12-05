@@ -1,18 +1,19 @@
 # 11 — Testing
 
 Two layers: **Rust unit/integration tests** (`#[cfg(test)]`) colocated with the
-modules, and **frontend unit tests** with [vitest](https://vitest.dev).
+modules, and **frontend tests** with [vitest](https://vitest.dev) +
+[Testing Library](https://testing-library.com) (jsdom).
 
 ```bash
 # Rust
 cd src-tauri
 LIBRARY_PATH=/tmp/kilo/lib cargo test   # LIBRARY_PATH only needed on this host (ALSA)
 
-# Frontend
+# Frontend (pure logic + DOM component tests)
 npm test
 ```
 
-## Rust inventory (15 tests, verified)
+## Rust inventory (17 tests, verified)
 
 ### `timeline.rs` — 5 tests (the timing math)
 
@@ -54,12 +55,19 @@ npm test
 | `settings_roundtrip` | `Settings` save→load equality (temp dir) |
 | `load_json_corrupt_is_backed_up` | corrupt JSON yields defaults **and** a `.corrupt` backup |
 
-## Frontend inventory (vitest, 7 tests)
+## Frontend inventory (vitest, 23 tests)
 
 | File | Verifies |
 |------|----------|
 | `format.test.ts` | `clamp`, `parseNumberDraft` (empty/invalid → fallback), `formatBytes` |
 | `i18n.test.ts` | ar/en key parity, translation lookup, no empty strings |
+| `lib/quran.test.ts` | `norm`, `surahMatches`, `stripBasmala`, `mmss` |
+| `NumberField.test.tsx` | renders value, commits on blur, clamps to max, empty → no commit |
+| `components/NowBar.test.tsx` | phase label, current ayah, `MM:SS` clock, preparing counter |
+| `components/TabBar.test.tsx` | active tab class, `onChange` payload |
+
+Component tests run under **jsdom** (`vitest.config.ts`) with
+`@testing-library/react` + `@testing-library/jest-dom`.
 
 ## Coverage map
 
@@ -74,7 +82,7 @@ flowchart LR
     T --> S[storage.rs<br/>2 tests ✅]
     T --> Q[quran_data.rs<br/>no unit tests]
     T --> ST[state.rs<br/>no unit tests]
-    T --> FE[Frontend<br/>format + i18n ✅]
+    T --> FE[Frontend<br/>logic + components ✅]
 ```
 
 ## What is *not* tested
@@ -82,7 +90,9 @@ flowchart LR
 - `player.rs` (audio thread / `CycleSource`) — requires a real audio device.
 - `commands.rs` — thin wrappers over tested logic; would need a Tauri harness.
 - `quran_data.rs` — data loading (validated indirectly at runtime).
-- End-to-end / DOM-component tests — only pure-logic frontend tests exist.
+- End-to-end tests — component tests cover the presentational tree, but there is
+  no full app E2E harness (which would need a built Tauri binary).
 
-The **timing math** and the **trim/calibration + data-safety** paths — the most
+The **timing math**, the **trim/calibration + data-safety** paths, and the
+**pure text helpers + presentational components** — the most
 correctness-sensitive parts — are the most thoroughly tested.

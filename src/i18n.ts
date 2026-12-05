@@ -61,6 +61,11 @@ export const strings = {
     timingCalib: "معايرة التوقيت",
     importTiming: "استيراد توقيتات جاهزة (JSON)",
     timingImported: "تم استيراد التوقيتات",
+    home: "الرئيسية",
+    mushaf: "المصحف",
+    playAyah: "استماع",
+    search: "ابحث عن سورة",
+    tashkeel: "التشكيل",
     noTiming: "لا يوجد ملف توقيتات لهذه السورة (استورد ملف JSON للتوقيتات)",
     aboutText:
       "الصوت: EveryAyah (Husary_Muallim_128kbps). النص: Tanzil Uthmani. التوقيت من ساعة الصوت.",
@@ -127,6 +132,11 @@ export const strings = {
     timingCalib: "Timing calibration",
     importTiming: "Import ready timings (JSON)",
     timingImported: "Timings imported",
+    home: "Home",
+    mushaf: "Mushaf",
+    playAyah: "Listen",
+    search: "Search surah",
+    tashkeel: "Tashkeel",
     noTiming: "No timing file for this surah (import a timing JSON)",
     aboutText:
       "Audio: EveryAyah (Husary_Muallim_128kbps). Text: Tanzil Uthmani. Timing from the audio clock.",

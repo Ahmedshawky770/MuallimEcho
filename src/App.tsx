@@ -25,6 +25,33 @@ type Reciter = { id: string; name: string; builtin: boolean; preset?: boolean };
 type ImportResult = { reciter_id: string; imported: number; skipped: number };
 type AyahTiming = { ayah: number; start_ms: number; end_ms: number };
 type Timing = { surah: number; ayahs: AyahTiming[] };
+type AyahText = { ayah: number; text: string };
+
+const BASMALA = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ";
+
+const norm = (s: string) => s.replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, "").trim();
+const surahMatches = (s: Surah, q: string) =>
+  !q.trim() || norm(s.name_ar).includes(norm(q)) || String(s.number) === q.trim();
+
+const DIAC = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/;
+/** Remove a leading basmala glued to the first ayah's stored text. */
+const stripBasmala = (text: string): string => {
+  const b = norm(BASMALA);
+  if (!norm(text).startsWith(b)) return text;
+  let base = 0;
+  let i = 0;
+  for (; i < text.length; i++) {
+    if (!DIAC.test(text[i])) base++;
+    if (base === b.length) { i++; break; }
+  }
+  while (i < text.length && DIAC.test(text[i])) i++;
+  return text.slice(i).trim();
+};
+
+const mmss = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+};
 
 export default function App() {
   const [surahs, setSurahs] = useState<Surah[]>([]);
@@ -35,12 +62,22 @@ export default function App() {
   const [volume, setVolume] = useState(1.0);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [phase, setPhase] = useState("idle");
+  const [elapsed, setElapsed] = useState(0);
+  const [totalMs, setTotalMs] = useState(0);
+  const playbackRef = useRef<{ start: number; total: number } | null>(null);
   const [prep, setPrep] = useState<{ prepared: number; total: number } | null>(null);
   const [current, setCurrent] = useState<{ surah: number; ayah: number } | null>(null);
   const [text, setText] = useState("");
   const [showText, setShowText] = useState(true);
   const [lang, setLang] = useState<Lang>("ar");
   const [error, setError] = useState("");
+
+  // navigation
+  const [tab, setTab] = useState<"home" | "mushaf">("home");
+  const [mushafAyahs, setMushafAyahs] = useState<AyahText[]>([]);
+  const [fontScale, setFontScale] = useState(1);
+  const [surahSearch, setSurahSearch] = useState("");
+  const activeAyahRef = useRef<HTMLDivElement | null>(null);
 
   // downloads / storage
   const [downloadStatus, setDownloadStatus] = useState("");
@@ -113,6 +150,8 @@ export default function App() {
     track(listen<AyahEvent>("ayah_start", (e) => {
       setCurrent({ surah: e.payload.surah, ayah: e.payload.ayah });
       setPhase("listen");
+      setTotalMs(e.payload.listen_ms);
+      playbackRef.current = { start: performance.now(), total: e.payload.listen_ms };
       loadText(e.payload.surah, e.payload.ayah);
     }));
     track(listen<PreparingEvent>("playback_preparing", (e) => {
@@ -120,9 +159,11 @@ export default function App() {
     }));
     track(listen<AyahEvent>("silence_start", (e) => {
       setPhase("repeat");
+      setTotalMs(e.payload.silence_ms);
+      playbackRef.current = { start: performance.now(), total: e.payload.silence_ms };
       loadText(e.payload.surah, e.payload.ayah);
     }));
-    track(listen("playback_finished", () => setPhase("finished")));
+    track(listen("playback_finished", () => { setPhase("finished"); playbackRef.current = null; setElapsed(0); }));
     track(listen<string>("player_error", (e) => setError(e.payload)));
     track(listen<DownloadProgress>("download_progress", (e) => {
       const p = e.payload;
@@ -135,11 +176,32 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const id = setInterval(() => {
+      const p = playbackRef.current;
+      setElapsed(p && p.total > 0 ? Math.min(p.total, performance.now() - p.start) : 0);
+    }, 200);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
     if (!reciterId) return;
     invoke<number[]>("get_downloaded_surahs", { reciterId })
       .then(setDownloaded)
       .catch(() => {});
   }, [reciterId]);
+
+  useEffect(() => {
+    if (tab !== "mushaf") return;
+    invoke<AyahText[]>("get_surah_ayahs", { surah })
+      .then(setMushafAyahs)
+      .catch((e) => setError(String(e)));
+  }, [tab, surah]);
+
+  useEffect(() => {
+    if (tab === "mushaf" && current?.surah === surah) {
+      activeAyahRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [current, tab, surah]);
 
   useEffect(() => {
     if (!calib) return;
@@ -172,6 +234,8 @@ export default function App() {
   };
 
   const play = () => startRange(surah, from, to);
+
+  const playAyah = (a: number) => startRange(surah, a, a);
 
   const transport = (cmd: "pause" | "resume" | "stop") => {
     invoke(cmd).catch((e) => setError(String(e)));
@@ -431,7 +495,74 @@ export default function App() {
       <header><h1>{t(lang, "title")}</h1></header>
       {error && <div className="error">{error}</div>}
 
+      <main className="content">
+      {tab === "mushaf" ? (
+        <section className="mushaf">
+          <div className="mushaf-toolbar">
+            <input
+              className="search"
+              type="text"
+              placeholder={t(lang, "search")}
+              value={surahSearch}
+              onChange={(e) => setSurahSearch(e.target.value)}
+            />
+            <select value={reciterId} onChange={(e) => setReciterId(e.target.value)}>
+              {reciters.length === 0 && <option value="">{t(lang, "noReciters")}</option>}
+              {reciters.map((r) => (
+                <option key={r.id} value={r.id}>{r.name}</option>
+              ))}
+            </select>
+            <select value={surah} onChange={(e) => {
+              const n = Number(e.target.value);
+              setSurah(n);
+              const s = surahs.find((x) => x.number === n);
+              if (s) { setFrom(1); setTo(s.ayah_count); }
+            }}>
+              {surahs.filter((s) => surahMatches(s, surahSearch)).map((s) => (
+                <option key={s.number} value={s.number}>{s.number}. {s.name_ar}{downloaded.includes(s.number) ? " ✓" : ""}</option>
+              ))}
+            </select>
+            <div className="mushaf-tools">
+              <button onClick={() => setFontScale((v) => Math.max(0.7, +(v - 0.1).toFixed(2)))}>A−</button>
+              <button onClick={() => setFontScale((v) => Math.min(1.8, +(v + 0.1).toFixed(2)))}>A+</button>
+            </div>
+          </div>
+          <div className="surah-strip" dir="rtl">
+            {surahs.filter((s) => surahMatches(s, surahSearch)).map((s) => (
+              <button
+                key={s.number}
+                className={s.number === surah ? "active" : ""}
+                onClick={() => { setSurah(s.number); setFrom(1); setTo(s.ayah_count); }}
+              >{s.name_ar.replace(/^سُورَةُ\s*/, "")}</button>
+            ))}
+          </div>
+          {surah !== 1 && surah !== 9 && <div className="basmala">{BASMALA}</div>}
+          <div className="ayahs">
+            {mushafAyahs.map((a) => (
+              <div
+                key={a.ayah}
+                ref={current?.surah === surah && current?.ayah === a.ayah ? activeAyahRef : undefined}
+                className={`ayah ${current?.surah === surah && current?.ayah === a.ayah ? "active" : ""}`}
+              >
+                <span className="ayah-num">{a.ayah}</span>
+                <p className="ayah-text" style={{ fontSize: `${24 * fontScale}px` }}>
+                  {surah === 1 ? a.text : stripBasmala(a.text)}
+                </p>
+                <button className="ayah-play" onClick={() => playAyah(a.ayah)}>{t(lang, "playAyah")}</button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : (
+      <>
       <section className="controls">
+        <input
+          className="search"
+          type="text"
+          placeholder={t(lang, "search")}
+          value={surahSearch}
+          onChange={(e) => setSurahSearch(e.target.value)}
+        />
         <label>
           {t(lang, "surah")}
           <select value={surah} onChange={(e) => {
@@ -443,7 +574,7 @@ export default function App() {
               setTo(s.ayah_count);
             }
           }}>
-            {surahs.map((s) => (
+            {surahs.filter((s) => surahMatches(s, surahSearch)).map((s) => (
               <option key={s.number} value={s.number}>{s.number}. {s.name_ar}{downloaded.includes(s.number) ? " ✓" : ""}</option>
             ))}
           </select>
@@ -461,31 +592,6 @@ export default function App() {
         <button onClick={() => setTimingCalib(true)}>{t(lang, "timingCalib")}</button>
         <button onClick={() => setLang(lang === "ar" ? "en" : "ar")}>{lang === "ar" ? "EN" : "AR"}</button>
       </section>
-
-      <section className="phase">
-        <div className="phase-label">
-          {phase === "listen"
-            ? t(lang, "listen")
-            : phase === "repeat"
-              ? t(lang, "repeat")
-              : phase === "preparing"
-                ? `${t(lang, "preparing")}${prep && prep.total > 0 ? ` (${prep.prepared}/${prep.total})` : ""}`
-                : phase === "finished"
-                  ? t(lang, "finished")
-                  : phase}
-        </div>
-        {current && (
-          <div className="current">
-            {t(lang, "surah")} {current.surah} {t(lang, "ayah")} {current.ayah}
-          </div>
-        )}
-      </section>
-
-      {showText && (
-        <section className="text">
-          <p>{text}</p>
-        </section>
-      )}
 
       <section className="settings">
         <h3>{t(lang, "settings")}</h3>
@@ -639,6 +745,34 @@ export default function App() {
         <h3>{t(lang, "about")}</h3>
         <p>{t(lang, "aboutText")}</p>
       </section>
+      </>
+      )}
+      </main>
+
+      <div className="nowbar">
+        <span className="phase-label">
+          {phase === "listen" ? t(lang, "listen")
+            : phase === "repeat" ? t(lang, "repeat")
+            : phase === "preparing" ? `${t(lang, "preparing")}${prep && prep.total > 0 ? ` (${prep.prepared}/${prep.total})` : ""}`
+            : phase === "finished" ? t(lang, "finished")
+            : phase}
+        </span>
+        {current && (
+          <span className="current">{t(lang, "surah")} {current.surah} {t(lang, "ayah")} {current.ayah}</span>
+        )}
+        <div className="timeline" dir="ltr">
+          <span className="time">{mmss(elapsed)} / {mmss(totalMs)}</span>
+          <div className="bar">
+            <div className="fill" style={{ width: `${totalMs > 0 ? Math.min(100, (elapsed / totalMs) * 100) : 0}%` }} />
+          </div>
+        </div>
+      </div>
+      {showText && text && <div className="nowtext">{text}</div>}
+
+      <nav className="tabbar">
+        <button className={tab === "home" ? "active" : ""} onClick={() => setTab("home")}>{t(lang, "home")}</button>
+        <button className={tab === "mushaf" ? "active" : ""} onClick={() => setTab("mushaf")}>{t(lang, "mushaf")}</button>
+      </nav>
     </div>
   );
 }

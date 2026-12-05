@@ -86,6 +86,29 @@ pub fn get_ayah_text(state: State<AppState>, surah: u16, ayah: u16) -> Option<St
         .and_then(|q| quran_data::ayah_text(q, surah, ayah))
 }
 
+#[derive(Serialize)]
+pub struct AyahTextDto {
+    pub ayah: u16,
+    pub text: String,
+}
+
+#[tauri::command]
+pub fn get_surah_ayahs(state: State<AppState>, surah: u16) -> Vec<AyahTextDto> {
+    let qt = state.quran_text.read().unwrap_or_else(|e| e.into_inner());
+    qt.as_ref()
+        .and_then(|q| q.surahs.iter().find(|s| s.number == surah))
+        .map(|s| {
+            s.ayahs
+                .iter()
+                .map(|a| AyahTextDto {
+                    ayah: a.ayah,
+                    text: a.text.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub fn get_settings(state: State<AppState>) -> TlSettings {
     *state.settings.read().unwrap_or_else(|e| e.into_inner())

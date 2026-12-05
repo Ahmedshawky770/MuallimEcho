@@ -37,6 +37,7 @@ pub fn run() {
             commands::import_timing,
             commands::get_downloaded_surahs,
             commands::get_ayah_text,
+            commands::get_surah_ayahs,
             commands::get_settings,
             commands::set_settings,
             commands::play_range,

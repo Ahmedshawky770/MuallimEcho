@@ -1,52 +1,263 @@
 @font-face { font-family: "Amiri"; src: url("/fonts/Amiri-Regular.ttf") format("truetype"); font-weight: 400; }
 @font-face { font-family: "IBM Plex Sans Arabic"; src: url("/fonts/IBMPlexSansArabic-Regular.ttf") format("truetype"); font-weight: 400; }
+
 :root {
-  --bg: #FAF9F6;
+  --bg: #F7F5EF;
   --surface: #FFFFFF;
-  --ink: #0F172A;
-  --muted: #475569;
-  --accent: #047857;
-  --border: #E2E8F0;
-  --radius: 12px;
+  --surface-2: #F1EEE6;
+  --ink: #14231C;
+  --muted: #5B6B63;
+  --accent: #0E7C5A;
+  --accent-ink: #FFFFFF;
+  --accent-soft: #E3F1EC;
+  --border: #E4E0D6;
+  --radius: 16px;
+  --tabbar-h: 64px;
+  --nowbar-h: 44px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0F172A;
-    --surface: #1E293B;
-    --ink: #F1F5F9;
-    --muted: #94A3B8;
+    --bg: #0C1512;
+    --surface: #13201B;
+    --surface-2: #0F1A16;
+    --ink: #EAF2EE;
+    --muted: #93A69D;
     --accent: #34D399;
-    --border: #334155;
+    --accent-ink: #06120D;
+    --accent-soft: #16302A;
+    --border: #24352E;
   }
 }
+
 * { box-sizing: border-box; }
 html { font-family: "IBM Plex Sans Arabic", "Cairo", "Tajawal", sans-serif; }
 body { margin: 0; background: var(--bg); color: var(--ink); line-height: 1.7; }
-.app { max-width: 1200px; margin-inline: auto; padding: 24px; display: grid; gap: 20px; }
-header h1 { margin: 0; font-size: 28px; line-height: 1.4; color: var(--accent); }
-.error { background: #FEE2E2; color: #991B1B; padding: 12px 16px; border-radius: var(--radius); }
-.controls, .phase, .text, .settings { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; }
+
+.app {
+  max-width: 900px;
+  margin-inline: auto;
+  min-block-size: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 20;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border-block-end: 1px solid var(--border);
+  padding: 14px 20px;
+}
+header h1 { margin: 0; font-size: 22px; line-height: 1.4; color: var(--accent); }
+
+.error {
+  margin: 12px 20px 0;
+  background: #FEE2E2;
+  color: #991B1B;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  font-size: 15px;
+}
+
+.content {
+  flex: 1 1 auto;
+  padding: 16px 20px calc(var(--tabbar-h) + var(--nowbar-h) + 24px);
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
+/* Cards */
+.controls, .settings, .mushaf, .text {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px;
+}
 .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 .controls label { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
-.controls select, .controls input[type="number"] { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); min-inline-size: 120px; }
-.controls button { padding: 10px 18px; border: none; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; font-weight: 600; }
-.controls button:hover { opacity: 0.9; }
-.phase { text-align: center; }
-.phase-label { font-size: 32px; font-weight: 700; color: var(--accent); line-height: 1.35; }
-.current { margin-block-start: 8px; color: var(--muted); }
-.text p { font-family: "Amiri", "Noto Naskh Arabic", serif; font-size: 26px; line-height: 1.9; margin: 0; text-align: center; }
+.controls select, .controls input[type="number"], .settings select, .settings input[type="text"], .settings input[type="number"] {
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink);
+  min-inline-size: 120px;
+}
+.controls button { padding: 10px 18px; border: none; border-radius: 10px; background: var(--accent); color: var(--accent-ink); cursor: pointer; font-weight: 600; }
+.controls button:hover { opacity: 0.92; }
+.search { padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--ink); min-inline-size: 160px; }
+
 .settings { display: grid; gap: 12px; }
+.settings h3 { margin: 0 0 4px; font-size: 18px; color: var(--accent); }
 .settings label { display: flex; align-items: center; gap: 8px; }
-.settings input[type="number"] { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--ink); }
-.dir-ltr { direction: ltr; unicode-bidi: isolate; }
-.tabular { font-variant-numeric: tabular-nums; }
-.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-.row button { padding: 8px 14px; border: none; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; font-weight: 600; }
-.row button:disabled { opacity: 0.5; cursor: not-allowed; }
-.row input[type="text"] { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); min-inline-size: 180px; }
-.muted { color: var(--muted); font-size: 14px; }
-.bookmarks { margin: 0; padding-inline-start: 20px; color: var(--muted); }
-.settings h3 { margin: 0; font-size: 18px; color: var(--accent); }
-.settings button { padding: 10px 16px; border: none; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; font-weight: 600; }
+.settings button { padding: 10px 16px; border: none; border-radius: 10px; background: var(--accent); color: var(--accent-ink); cursor: pointer; font-weight: 600; }
 .settings button:disabled { opacity: 0.5; cursor: not-allowed; }
-.settings input[type="text"], .settings select { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--ink); }
+.muted { color: var(--muted); font-size: 14px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+/* Now-playing bar */
+.nowbar {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: var(--tabbar-h);
+  z-index: 15;
+  block-size: var(--nowbar-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--surface);
+  border-block-start: 1px solid var(--border);
+  font-weight: 600;
+}
+.nowbar .phase-label { color: var(--accent); font-size: 16px; }
+.nowbar .current { color: var(--muted); font-size: 14px; }
+.timeline { display: flex; align-items: center; gap: 10px; min-inline-size: 220px; }
+.timeline .time { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.timeline .bar { flex: 1 1 auto; block-size: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.timeline .fill { block-size: 100%; background: var(--accent); border-radius: 999px; transition: width 0.2s linear; }
+
+.nowtext {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: calc(var(--tabbar-h) + var(--nowbar-h));
+  z-index: 14;
+  max-block-size: 22vh;
+  overflow: auto;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(6px);
+  border-block-start: 1px solid var(--border);
+  padding: 8px 20px;
+  font-family: "Amiri", "Noto Naskh Arabic", serif;
+  font-size: 22px;
+  line-height: 1.8;
+  text-align: center;
+}
+
+/* Bottom tab bar */
+.tabbar {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 30;
+  block-size: var(--tabbar-h);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--surface);
+  border-block-start: 1px solid var(--border);
+}
+.tabbar button {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+.tabbar button.active { color: var(--accent); }
+.tabbar button.active::before {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inline-size: 40%;
+  block-size: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--accent);
+}
+
+/* Mushaf */
+.mushaf { display: grid; gap: 14px; }
+.mushaf-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.mushaf-toolbar select { padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--ink); }
+.mushaf-tools { display: flex; gap: 8px; }
+.mushaf-tools button {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mushaf-tools button.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.surah-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-block-end: 6px;
+  scrollbar-width: thin;
+}
+.surah-strip button {
+  flex: 0 0 auto;
+  min-inline-size: 40px;
+  block-size: 40px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  border-radius: 999px;
+  font-weight: 700;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.surah-strip button.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.ayahs { display: grid; gap: 10px; }
+.basmala {
+  font-family: "Amiri", "Noto Naskh Arabic", serif;
+  font-size: 26px;
+  line-height: 1.9;
+  text-align: center;
+  color: var(--accent);
+  padding: 6px 0 10px;
+  border-block-end: 1px solid var(--border);
+  margin-block-end: 4px;
+}
+.ayah {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
+  transition: border-color 0.15s, background 0.15s;
+}
+.ayah.active { border-color: var(--accent); background: var(--accent-soft); }
+.ayah-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 34px;
+  block-size: 34px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.ayah-text {
+  margin: 0;
+  font-family: "Amiri", "Noto Naskh Arabic", serif;
+  font-size: 24px;
+  line-height: 1.9;
+  text-align: start;
+}
+.ayah-play {
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ayah-play:hover { background: var(--accent); color: var(--accent-ink); }

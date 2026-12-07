@@ -4,6 +4,34 @@ on:
     branches: [master, main]
   workflow_dispatch:
 jobs:
+  lint:
+    name: lint (fmt + clippy + biome)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install Linux system dependencies (Tauri)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libasound2-dev build-essential curl wget file
+      - run: npm ci
+      - name: Rust format check
+        working-directory: src-tauri
+        run: cargo fmt --check
+      - name: Clippy (deny warnings)
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+      - run: npm run lint
+      - run: npm test
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test
+
   build:
     strategy:
       matrix:
@@ -23,3 +51,53 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npx tauri build
+
+  e2e:
+    name: e2e (tauri-driver + WebdriverIO)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux system dependencies (Tauri + WebDriver)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libasound2-dev build-essential curl wget file xvfb
+      - run: npm ci
+      - name: Build frontend
+        run: npm run build
+      - name: Build binary
+        working-directory: src-tauri
+        run: cargo build
+      - name: Install tauri-driver
+        run: cargo install tauri-driver
+      - name: Run the E2E suite under a virtual display
+        run: xvfb-run --auto-servernum bash -c 'tauri-driver & npm run e2e'
+
+  android:
+    name: android (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Android Rust targets
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+      - name: Install NDK
+        run: sdkmanager "ndk;26.1.10909125"
+      - run: npm ci
+      - run: npm run build
+      - name: Initialize the Android project
+        run: npx tauri android init
+      - name: Build the APK
+        run: npx tauri android build --apk

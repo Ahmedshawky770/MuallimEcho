@@ -83,13 +83,30 @@ pub enum Cmd {
     },
     /// Emitted by the preparation task once every ayah of its generation has
     /// been sent.
-    PrepDone { generation: u64 },
+    PrepDone {
+        generation: u64,
+    },
     Pause,
     Resume,
     /// Change the output volume live, without restarting the sequence.
     SetVolume(f32),
+    /// Play a whole file freely (tap-to-mark mode), emitting `whole_tick` events.
+    PlayWhole {
+        path: PathBuf,
+        generation: u64,
+    },
+    /// Seek within a whole-file playback (tap-to-mark rewind).
+    SeekWhole {
+        ms: u64,
+    },
     Stop,
     Shutdown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WholeTick {
+    pub ms: u64,
+    pub total_ms: u64,
 }
 
 pub fn spawn_player(app: AppHandle) -> PlayerHandle {
@@ -193,13 +210,28 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
     let mut passes: Option<u32> = None;
     let mut current_gen = 0u64;
     let mut state = PlaybackState::new();
+    // Whole-file (tap-to-mark) mode.
+    let mut whole_mode = false;
+    let mut whole_total = Duration::ZERO;
+    let mut last_tick = Instant::now();
 
     loop {
         let msg = match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(m) => m,
             Err(RecvTimeoutError::Timeout) => {
                 // fall through to post-processing (completion / guard)
-                run_post(&player, &app, &stopped, passes, &mut state);
+                if whole_mode {
+                    run_whole(
+                        &player,
+                        &app,
+                        &stopped,
+                        &mut whole_mode,
+                        whole_total,
+                        &mut last_tick,
+                    );
+                } else {
+                    run_post(&player, &app, &stopped, passes, &mut state);
+                }
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => break,
@@ -213,6 +245,7 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
                     generation,
                 } => {
                     stopped.store(false, Ordering::SeqCst);
+                    whole_mode = false;
                     player.set_volume(volume);
                     player.stop();
                     player.play();
@@ -233,10 +266,38 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
                 Cmd::Pause => player.pause(),
                 Cmd::Resume => player.play(),
                 Cmd::SetVolume(v) => player.set_volume(v),
+                Cmd::PlayWhole { path, generation } => {
+                    stopped.store(false, Ordering::SeqCst);
+                    current_gen = generation;
+                    whole_mode = true;
+                    state.playing = false;
+                    player.stop();
+                    if let Ok(file) = File::open(&path)
+                        && let Ok(dec) = rodio::decoder::Decoder::new(BufReader::new(file))
+                    {
+                        whole_total = dec.total_duration().unwrap_or(Duration::ZERO);
+                        player.append(dec);
+                        player.play();
+                    }
+                    last_tick = Instant::now();
+                    let _ = app.emit(
+                        "whole_tick",
+                        WholeTick {
+                            ms: 0,
+                            total_ms: whole_total.as_millis() as u64,
+                        },
+                    );
+                }
+                Cmd::SeekWhole { ms } => {
+                    if whole_mode {
+                        let _ = player.try_seek(Duration::from_millis(ms));
+                    }
+                }
                 Cmd::Stop => {
                     stopped.store(true, Ordering::SeqCst);
                     player.stop();
                     state.stop();
+                    whole_mode = false;
                 }
                 Cmd::Shutdown => {
                     stopped.store(true, Ordering::SeqCst);
@@ -254,7 +315,48 @@ fn audio_loop(app: AppHandle, rx: Receiver<EngineMsg>) {
             }
         }
 
-        run_post(&player, &app, &stopped, passes, &mut state);
+        if whole_mode {
+            run_whole(
+                &player,
+                &app,
+                &stopped,
+                &mut whole_mode,
+                whole_total,
+                &mut last_tick,
+            );
+        } else {
+            run_post(&player, &app, &stopped, passes, &mut state);
+        }
+    }
+}
+
+/// Post-processing for whole-file (tap-to-mark) playback: emit time ticks and
+/// detect the end.
+fn run_whole(
+    player: &rodio::Player,
+    app: &AppHandle,
+    stopped: &Arc<AtomicBool>,
+    whole_mode: &mut bool,
+    whole_total: Duration,
+    last_tick: &mut Instant,
+) {
+    if stopped.load(Ordering::SeqCst) {
+        return;
+    }
+    if last_tick.elapsed() >= Duration::from_millis(100) {
+        *last_tick = Instant::now();
+        let ms = player.get_pos().as_millis() as u64;
+        let _ = app.emit(
+            "whole_tick",
+            WholeTick {
+                ms,
+                total_ms: whole_total.as_millis() as u64,
+            },
+        );
+    }
+    if player.empty() {
+        *whole_mode = false;
+        let _ = app.emit("whole_finished", ());
     }
 }
 
@@ -355,7 +457,8 @@ fn append_prepared(player: &rodio::Player, app: &AppHandle, pa: &PreparedAyah) {
         .take_duration(Duration::from_millis(pa.speech_dur_ms.max(1)));
     let channels = trimmed.channels();
     let sample_rate = trimmed.sample_rate();
-    let silent = Zero::new(channels, sample_rate).take_duration(Duration::from_millis(pa.silence_ms));
+    let silent =
+        Zero::new(channels, sample_rate).take_duration(Duration::from_millis(pa.silence_ms));
     let cycle_src = CycleSource {
         audio: Some(trimmed),
         silent: Some(silent),

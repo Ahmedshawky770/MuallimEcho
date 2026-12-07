@@ -4,7 +4,7 @@ This is the complete, verified contract between the React frontend and the Rust
 backend. Commands are called with `@tauri-apps/api/core::invoke`; events are
 received with `@tauri-apps/api/event::listen`.
 
-## Commands (19)
+## Commands (24)
 
 All commands are registered in `lib.rs::run()` via `generate_handler!`.
 
@@ -85,9 +85,22 @@ defaults to the builtin reciter.
 | `calibrate_trim` | `(surah, ayah, speech_start_ms: u64, speech_end_ms: u64, reciter_id?: String)` | `AppResult<()>` (writes override, applied by `resolve_trim`) |
 | `get_trim` | `(surah: u16, ayah: u16, reciter_id?: String)` | `Option<TrimResult>` |
 
-## Events (6)
+### Waveform (NowBar)
 
-Emitted from Rust with `AppHandle::emit`; consumed in `App.tsx`.
+| Command | Signature | Returns |
+|---------|-----------|---------|
+| `waveform` | `(reciter_id: String, surah: u16, ayah: u16, bars?: usize)` | `Vec<f32>` — `bars` normalized peak amplitudes (0..1) for the ayah's spoken span; a flat vector when the audio is unavailable |
+
+### Full-library backup / restore
+
+| Command | Signature | Returns |
+|---------|-----------|---------|
+| `export_library` | `(path: String)` | `AppResult<()>` — writes a `.zip` (manifest + `reciters.json` + settings/bookmarks + `audio/` tree) in the background; completion via `library_done` |
+| `import_library` | `(path: String)` | `AppResult<()>` — restores a `.zip` additively (audio + reciters merged; settings/bookmarks only when absent) in the background; completion via `library_done` |
+
+## Events
+
+Emitted from Rust with `AppHandle::emit`; consumed in `App.tsx` / `usePlaybackEvents.ts`.
 
 | Event | Payload | Meaning |
 |-------|---------|---------|
@@ -95,12 +108,17 @@ Emitted from Rust with `AppHandle::emit`; consumed in `App.tsx`.
 | `silence_start` | `SilenceEvent { surah, ayah, remaining_ms }` | silent (repeat) phase begins |
 | `playback_preparing` | `PreparingEvent { surah, ayah, prepared, total }` | preparation progress |
 | `playback_finished` | `()` | entire plan finished (not stopped) |
-| `player_error` | `String` | no audio device / fatal player init error |
+| `playback_blocked` | `BlockedEvent { surah, reciter_id }` | a whole file needs timings before per-ayah playback |
+| `player_error` | `String` | no audio device / fatal player / import / backup error |
 | `download_progress` | `DownloadProgress { surah, ayah, done, total, bytes }` | one ayah processed in a download |
+| `download_done` | `DownloadDone { surah }` | a background download finished (`surah == 0` = all) |
+| `import_done` | `ImportDone { kind, reciter_id, imported, skipped }` | a background import finished |
+| `library_done` | `LibraryDone { kind:"export"\|"import", reciters, surahs, with_timing, bytes }` | a full-library backup/restore finished |
+| `whole_tick` | `WholeTick { ms, total_ms }` | whole-file (tap-to-mark) playback position |
+| `whole_finished` | `()` | whole-file playback reached the end |
 
-> The frontend subscribes to `ayah_start`, `silence_start`,
-> `playback_finished`, `player_error`, `download_progress`, and
-> `playback_preparing`.
+> The frontend subscribes to all of the above in `usePlaybackEvents.ts`
+> (playback/download/import/library) and `TapMark.tsx` (whole-file ticks).
 
 ## Round-trip example: pressing Play
 

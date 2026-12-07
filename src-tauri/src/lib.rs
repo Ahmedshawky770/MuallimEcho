@@ -1,4 +1,5 @@
 pub mod analyzer;
+pub mod backup;
 pub mod commands;
 pub mod downloader;
 pub mod error;
@@ -17,6 +18,10 @@ pub fn run() {
         .plugin(
             tauri_plugin_log::Builder::default()
                 .level(log::LevelFilter::Info)
+                // Drop symphonia's MP3 decoder chatter (bit-reservoir
+                // "main_data_begin" warnings and VBR duration estimates): benign
+                // but they flood the log during trim analysis.
+                .filter(|metadata| !metadata.target().starts_with("symphonia"))
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
@@ -30,6 +35,15 @@ pub fn run() {
             commands::get_surahs,
             commands::get_reciters,
             commands::add_reciter,
+            commands::add_reciter_archive,
+            commands::scan_import_folder,
+            commands::needs_timing_surahs,
+            commands::play_whole,
+            commands::seek_whole,
+            commands::snap_mark,
+            commands::save_tap_timing,
+            commands::export_timings,
+            commands::import_report,
             commands::import_surahs,
             commands::delete_reciter,
             commands::get_timing,
@@ -55,6 +69,9 @@ pub fn run() {
             commands::storage_size,
             commands::calibrate_trim,
             commands::get_trim,
+            commands::waveform,
+            commands::export_library,
+            commands::import_library,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

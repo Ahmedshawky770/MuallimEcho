@@ -10,10 +10,15 @@ type Props = {
   onRefreshStorage: () => void;
   onDeleteAudio: () => void;
   storageBytes: number | null;
+  onBackup: () => void;
+  onRestore: () => void;
 };
 
 export default function DataPanel(props: Props) {
-  const { lang, onDownloadSurah, onDownloadAll, downloadStatus, onRefreshStorage, onDeleteAudio, storageBytes } = props;
+  const {
+    lang, onDownloadSurah, onDownloadAll, downloadStatus, onRefreshStorage,
+    onDeleteAudio, storageBytes, onBackup, onRestore,
+  } = props;
   return (
     <div className="settings">
       <div className="row">
@@ -21,6 +26,13 @@ export default function DataPanel(props: Props) {
         <Button variant="secondary" pendingLabel={t(lang, "downloading")} onClick={onDownloadAll}>{t(lang, "downloadAll")}</Button>
       </div>
       {downloadStatus && <div className="muted">{downloadStatus}</div>}
+
+      <h4>{t(lang, "backup")}</h4>
+      <div className="row">
+        <Button variant="secondary" pendingLabel={t(lang, "backingUp")} onClick={onBackup}>{t(lang, "backup")}</Button>
+        <Button variant="secondary" pendingLabel={t(lang, "restoring")} onClick={onRestore}>{t(lang, "restore")}</Button>
+      </div>
+      <div className="muted">{t(lang, "backupHint")}</div>
 
       <h4>{t(lang, "storage")}</h4>
       <div className="row">

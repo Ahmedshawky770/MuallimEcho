@@ -9,6 +9,8 @@ pub enum AppError {
     Serde(#[from] serde_json::Error),
     #[error("http error: {0}")]
     Http(#[from] reqwest::Error),
+    #[error("zip error: {0}")]
+    Zip(#[from] zip::result::ZipError),
     #[error("audio error: {0}")]
     Audio(String),
     #[error("not found: {0}")]

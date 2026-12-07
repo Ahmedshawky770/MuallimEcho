@@ -26,6 +26,8 @@ Sheikh Mahmoud Khalil Al-Husary.
 | 10 | [Build & Environment](10-build-environment.md) | Toolchain, build commands, CI, Cargo config, CSP |
 | 11 | [Testing](11-testing.md) | Unit test inventory and what each verifies |
 | 12 | [Known Gaps](12-known-gaps.md) | Resolved gaps + remaining limitations |
+| 13 | [End-to-End Testing](13-e2e.md) | tauri-driver + WebdriverIO harness, CI job |
+| 14 | [Android Build](14-android.md) | Generating the Android project, APK/AAB, CI |
 
 ## Quick diagram
 

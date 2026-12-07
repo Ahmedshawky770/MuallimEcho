@@ -37,7 +37,8 @@
       "resources/quran_uthmani.json"
     ],
     "android": {
-      "debugApplicationIdSuffix": ".debug"
+      "debugApplicationIdSuffix": ".debug",
+      "minSdkVersion": 24
     }
   }
 }

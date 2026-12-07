@@ -18,7 +18,10 @@ pub fn url_for(folder: &str, surah: u16, ayah: u16) -> String {
     if folder.is_empty() {
         return String::new();
     }
-    format!("https://everyayah.com/data/{folder}/{:03}{:03}.mp3", surah, ayah)
+    format!(
+        "https://everyayah.com/data/{folder}/{:03}{:03}.mp3",
+        surah, ayah
+    )
 }
 
 /// Remote per-ayah URL for a reciter, or empty when it has no remote source.
@@ -120,9 +123,7 @@ async fn try_download(url: &str, dest: &Path) -> Result<(), AppError> {
         std::fs::create_dir_all(parent)?;
         let tmp = parent.join(format!(
             ".{}.dl{}",
-            dest.file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or("audio"),
+            dest.file_name().and_then(|f| f.to_str()).unwrap_or("audio"),
             TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::write(&tmp, &bytes)?;

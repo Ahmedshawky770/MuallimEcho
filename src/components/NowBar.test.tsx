@@ -61,4 +61,22 @@ describe("NowBar", () => {
     expect(onNext).toHaveBeenCalled();
     expect(screen.queryByLabelText("إيقاف")).not.toBeInTheDocument();
   });
+
+  it("renders the waveform and ayah markers when provided", () => {
+    const { container } = render(
+      <NowBar
+        {...base}
+        phase="listen"
+        current={{ surah: 2, ayah: 3 }}
+        elapsed={0}
+        totalMs={10_000}
+        waveform={[0.2, 0.8, 1]}
+        range={{ from: 1, to: 5 }}
+      />,
+    );
+    expect(container.querySelectorAll(".wave-bar")).toHaveLength(3);
+    expect(container.querySelectorAll(".ayah-dot")).toHaveLength(5);
+    // The linear bar is replaced by the waveform.
+    expect(container.querySelector(".bar")).toBeNull();
+  });
 });

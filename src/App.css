@@ -81,6 +81,8 @@ header {
   padding: var(--space-3) var(--space-5);
 }
 header h1 { margin: 0; font-size: 22px; line-height: 1.4; color: var(--accent); }
+.header-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.header-row h1 { margin: 0; }
 
 .error {
   margin: var(--space-3) var(--space-5) 0;
@@ -235,6 +237,32 @@ header h1 { margin: 0; font-size: 22px; line-height: 1.4; color: var(--accent); 
 .timeline .time { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .timeline .bar { flex: 1 1 auto; block-size: 6px; border-radius: var(--radius-pill); background: var(--surface-2); overflow: hidden; }
 .timeline .fill { block-size: 100%; background: var(--accent); border-radius: var(--radius-pill); transition: width 0.2s linear; }
+
+/* Waveform (NowBar) — replaces the linear bar when data is available. */
+.waveform { flex: 1 1 auto; display: flex; align-items: center; gap: 2px; block-size: 22px; min-inline-size: 80px; }
+.wave-bar { flex: 1 1 0; min-inline-size: 1px; border-radius: 2px; background: var(--surface-2); transition: background 0.15s; }
+.wave-bar.played { background: var(--accent); }
+
+/* Ayah markers strip — one dot per ayah in the current range. */
+.ayah-markers { display: flex; gap: 3px; align-items: center; max-inline-size: 160px; overflow: hidden; }
+.ayah-dot { inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--surface-2); flex: 0 0 auto; transition: transform 0.15s, background 0.15s; }
+.ayah-dot.done { background: color-mix(in srgb, var(--accent) 55%, transparent); }
+.ayah-dot.active { background: var(--accent); transform: scale(1.5); }
+
+/* Shortcuts overlay list */
+.shortcuts { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.shortcuts li { display: flex; align-items: center; gap: var(--space-3); }
+.shortcuts kbd {
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px var(--space-2);
+  min-inline-size: 34px;
+  text-align: center;
+}
 
 .nowtext {
   position: fixed;
@@ -396,10 +424,34 @@ header h1 { margin: 0; font-size: 22px; line-height: 1.4; color: var(--accent); 
 .bookmarks .bm-del { border: none; background: transparent; color: var(--danger); font-size: 18px; font-weight: 700; cursor: pointer; line-height: 1; padding: 2px var(--space-2); border-radius: var(--radius-sm); }
 .bookmarks .bm-del:hover { background: var(--danger-soft); }
 
+/* Modal (blocked-playback gate) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: color-mix(in srgb, var(--ink) 45%, transparent);
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+}
+.modal {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+  max-inline-size: 440px;
+  inline-size: 100%;
+  display: grid;
+  gap: var(--space-3);
+  box-shadow: 0 20px 60px -20px color-mix(in srgb, var(--ink) 60%, transparent);
+}
+.modal h3 { margin: 0; color: var(--accent); }
+
 /* Responsive tuning */
 @media (max-width: 640px) {
   .nowbar .timeline .time { display: none; }
   .nowbar { gap: var(--space-2); }
+  .ayah-markers { display: none; }
   .controls, .settings, .mushaf { padding: var(--space-4); }
   .content { padding-inline: var(--space-4); }
 }

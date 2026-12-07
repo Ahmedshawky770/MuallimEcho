@@ -65,7 +65,19 @@ remains.
 |---|-----|--------|------|
 | A | Full-file timed playback re-decodes from start per ayah | CPU/IO on very large surahs (memory is now O(1)) | player |
 | D | Two `symphonia` versions build (rodio 0.5 + direct 0.6) | Benign build bloat; not safely removable without changing rodio | deps |
-| E | No full-app E2E harness (needs a built binary) | Component tests cover the tree, not the whole app | tests |
+| E | Full-stack E2E needs a built binary + display | Headless app E2E runs in `npm test`; native suite via `npm run e2e` (`docs/13`) | tests |
+
+## Resolved (feature pass)
+
+| # | Gap | Resolution |
+|---|-----|-----------|
+| 65 | No waveform / ayah markers in the transport bar | `analyzer::waveform` + `waveform` command; `Waveform` component and ayah-marker strip in `NowBar` |
+| 66 | No keyboard shortcuts | `useKeyboardShortcuts` (Space / ← / → / `?`) + `ShortcutsDialog` hint overlay, disabled while typing or in a dialog |
+| 67 | `window.confirm` used for destructive actions | Styled `ConfirmDialog` (focus, Escape, backdrop, pending) replaces all three `window.confirm` calls |
+| 68 | No E2E harness; CI lacked fmt/clippy | `e2e/` (tauri-driver + WebdriverIO) + `e2e`/`android` CI jobs; `lint` job runs `cargo fmt --check` + `clippy -D warnings` |
+| 69 | No Android target | `bundle.android` config, `docs/14`, and an `android` CI job that builds the APK |
+| 70 | No full-library backup/restore | `backup.rs` + `export_library`/`import_library` commands (zip-slip-safe, additive restore) + DataPanel UI |
+| 71 | E2E/Android unrunnable without display/SDK | Headless app E2E (`src/e2e`, runs in `npm test`) + Docker Android build (`docker/android.Dockerfile`, `scripts/android-*.sh`) + `npm run android:check` (no SDK) |
 
 ## Resolved (latest remediation pass)
 
@@ -93,6 +105,7 @@ remains.
 | 61 | Dev "Couldn't find callback id" warnings on reload | `download_surah` / `download_all` now spawn-and-return and report via a `download_done` event, so no IPC callback is held open across a webview reload |
 | 62 | Large imports held the IPC callback open | `add_reciter` / `import_surahs` now run on a blocking thread and report via an `import_done` event |
 | 63 | `oxlint` native binding crashed (SIGILL) on this CPU | Replaced with **Biome** (`biome.json`), a pure linter that runs everywhere; `npm run lint` invokes it via node |
+| 64 | Getting new recitations fully offline | Added `add_reciter_archive`: import a `.zip` audio pack (e.g. the per-reciter ZIP from everyayah.com) transferred via USB/SD; extraction is zip-slip-safe (`enclosed_name`) and runs on a blocking thread |
 
 ## Summary
 

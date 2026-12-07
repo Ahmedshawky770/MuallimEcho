@@ -8,6 +8,10 @@
     "build": "tsc -b && vite build",
     "lint": "node node_modules/@biomejs/biome/bin/biome lint .",
     "test": "vitest run",
+    "test:e2e": "vitest run src/e2e",
+    "e2e": "wdio e2e/wdio.conf.ts",
+    "android:check": "bash scripts/android-check.sh",
+    "android:build": "bash scripts/android-build.sh",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -26,7 +30,12 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "@wdio/cli": "^9.20.0",
+    "@wdio/local-runner": "^9.20.0",
+    "@wdio/mocha-framework": "^9.20.0",
+    "@wdio/spec-reporter": "^9.20.0",
     "jsdom": "^25.0.1",
+    "ts-node": "^10.9.2",
     "typescript": "~7.0.2",
     "vite": "^8.4.0",
     "vitest": "^3.2.4"

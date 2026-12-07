@@ -4,9 +4,11 @@ import { listen } from "@tauri-apps/api/event";
 import { t, type Lang } from "../i18n";
 import type {
   AyahEvent,
+  BlockedEvent,
   CurrentAyah,
   DownloadProgress,
   ImportDone,
+  LibraryDone,
   Phase,
   PreparingEvent,
 } from "../types";
@@ -31,6 +33,8 @@ export type PlaybackEventOptions = {
   setDownloadStatus: (msg: string) => void;
   onDownloadDone: (surah: number) => void;
   onImportDone: (result: ImportDone) => void;
+  onBlocked: (result: BlockedEvent) => void;
+  onLibraryDone: (result: LibraryDone) => void;
 };
 
 /**
@@ -41,7 +45,7 @@ export type PlaybackEventOptions = {
  * subscription is never torn down and re-created when they change.
  */
 export function usePlaybackEvents(options: PlaybackEventOptions): PlaybackEvents {
-  const { showText, lang, setError, setDownloadStatus, onDownloadDone, onImportDone } = options;
+  const { showText, lang, setError, setDownloadStatus, onDownloadDone, onImportDone, onBlocked, onLibraryDone } = options;
   const [phase, setPhase] = useState<Phase>("idle");
   const [elapsed, setElapsed] = useState(0);
   const [totalMs, setTotalMs] = useState(0);
@@ -56,12 +60,16 @@ export function usePlaybackEvents(options: PlaybackEventOptions): PlaybackEvents
   const setDownloadStatusRef = useRef(setDownloadStatus);
   const onDownloadDoneRef = useRef(onDownloadDone);
   const onImportDoneRef = useRef(onImportDone);
+  const onBlockedRef = useRef(onBlocked);
+  const onLibraryDoneRef = useRef(onLibraryDone);
   showTextRef.current = showText;
   langRef.current = lang;
   setErrorRef.current = setError;
   setDownloadStatusRef.current = setDownloadStatus;
   onDownloadDoneRef.current = onDownloadDone;
   onImportDoneRef.current = onImportDone;
+  onBlockedRef.current = onBlocked;
+  onLibraryDoneRef.current = onLibraryDone;
 
   useEffect(() => {
     // `cancelled` guards against React 19 StrictMode's mount→unmount→mount in
@@ -111,6 +119,12 @@ export function usePlaybackEvents(options: PlaybackEventOptions): PlaybackEvents
     }));
     track(listen<ImportDone>("import_done", (e) => {
       onImportDoneRef.current(e.payload);
+    }));
+    track(listen<BlockedEvent>("playback_blocked", (e) => {
+      onBlockedRef.current(e.payload);
+    }));
+    track(listen<LibraryDone>("library_done", (e) => {
+      onLibraryDoneRef.current(e.payload);
     }));
     return () => {
       cancelled = true;

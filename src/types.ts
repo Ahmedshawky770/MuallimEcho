@@ -71,6 +71,51 @@ export type ImportDone = {
   skipped: number;
 };
 
+export type RejectedFile = { name: string; reason: string };
+
+export type SurahScan = {
+  surah: number;
+  kind: "per_ayah" | "whole_with_timing" | "whole_needs_timing";
+  file: string;
+  expected_ayahs: number;
+  present_ayahs: number;
+  missing_ayahs: number[];
+};
+
+export type ScanReport = {
+  total_files: number;
+  per_ayah: SurahScan[];
+  whole_with_timing: SurahScan[];
+  whole_needs_timing: SurahScan[];
+  rejected: RejectedFile[];
+};
+
+export type WholeTick = { ms: number; total_ms: number };
+
+export type BlockedEvent = { surah: number; reciter_id: string };
+
+export type LibraryDone = {
+  kind: "export" | "import";
+  reciters: number;
+  surahs: number;
+  with_timing: number;
+  bytes: number;
+};
+
+export type TimingExport = {
+  surah: number;
+  method: string;
+  ayahs: { ayah: number; start_ms: number; end_ms: number }[];
+};
+
+export type ImportReport = {
+  reciter_id: string;
+  name: string;
+  completed: number[];
+  needs_timing: number[];
+  missing_ayahs: [number, number[]][];
+};
+
 export type AyahTiming = {
   ayah: number;
   start_ms: number;

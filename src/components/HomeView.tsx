@@ -1,5 +1,5 @@
 import { t, type Lang } from "../i18n";
-import type { Bookmark, CurrentAyah, Reciter, Settings, Surah } from "../types";
+import type { Bookmark, CurrentAyah, ImportReport, Reciter, ScanReport, Settings, Surah } from "../types";
 import ControlsPanel from "./ControlsPanel";
 import SettingsPanel from "./SettingsPanel";
 import LibraryPanel from "./LibraryPanel";
@@ -43,7 +43,14 @@ type Props = {
   onReciterName: (v: string) => void;
   onPickFolder: () => void;
   folderPath: string;
+  onPickZip: () => void;
   onAddReciter: () => void;
+  onScanFolder: () => void;
+  scanReport: ScanReport | null;
+  needsTiming: number[];
+  onStartTapMark: (surah: number) => void;
+  importReport: ImportReport | null;
+  onExportTimings: () => void;
   onPickFiles: () => void;
   filePaths: string;
   onImportSurahs: () => void;
@@ -56,6 +63,8 @@ type Props = {
   onRefreshStorage: () => void;
   onDeleteAudio: () => void;
   storageBytes: number | null;
+  onBackup: () => void;
+  onRestore: () => void;
 
   bookmarks: Bookmark[];
   current: CurrentAyah | null;
@@ -118,7 +127,14 @@ export default function HomeView(props: Props) {
           onReciterName={props.onReciterName}
           onPickFolder={props.onPickFolder}
           folderPath={props.folderPath}
+          onPickZip={props.onPickZip}
           onAddReciter={props.onAddReciter}
+          onScanFolder={props.onScanFolder}
+          scanReport={props.scanReport}
+          needsTiming={props.needsTiming}
+          onStartTapMark={props.onStartTapMark}
+          importReport={props.importReport}
+          onExportTimings={props.onExportTimings}
           onPickFiles={props.onPickFiles}
           filePaths={props.filePaths}
           onImportSurahs={props.onImportSurahs}
@@ -136,6 +152,8 @@ export default function HomeView(props: Props) {
           onRefreshStorage={props.onRefreshStorage}
           onDeleteAudio={props.onDeleteAudio}
           storageBytes={props.storageBytes}
+          onBackup={props.onBackup}
+          onRestore={props.onRestore}
         />
       </Disclosure>
 

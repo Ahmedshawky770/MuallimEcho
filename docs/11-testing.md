@@ -13,7 +13,7 @@ LIBRARY_PATH=/tmp/kilo/lib cargo test   # LIBRARY_PATH only needed on this host 
 npm test
 ```
 
-## Rust inventory (17 tests, verified)
+## Rust inventory (20 tests, verified)
 
 ### `timeline.rs` — 5 tests (the timing math)
 
@@ -25,13 +25,21 @@ npm test
 | `multiplier` | `multiplier=1.5`: `silence(2.0)=5.0` |
 | `sequence` | `ayah_sequence` normalizes reversed ranges |
 
-### `analyzer.rs` — 3 tests
+### `analyzer.rs` — 4 tests
 
 | Test | Verifies |
 |------|----------|
 | `detect_trim_synthetic` | synthetic 0.5-amplitude burst → start ≤ 20, end ≥ 80, total = 100 |
 | `cache_roundtrip` | `TrimCache` save→load preserves entries |
 | `resolve_trim_override_wins` | manual override is returned before any audio analysis |
+| `waveform_missing_file_is_flat` | `waveform()` returns a flat, correctly-sized vector for a missing file |
+
+### `backup.rs` — 2 tests
+
+| Test | Verifies |
+|------|----------|
+| `export_then_import_roundtrips` | a library exports to `.zip` and restores into a fresh dir (audio + registry + settings) |
+| `import_rejects_wrong_schema` | a manifest with an unknown `schema` is rejected |
 
 ### `library.rs` — 3 tests
 
@@ -55,7 +63,7 @@ npm test
 | `settings_roundtrip` | `Settings` save→load equality (temp dir) |
 | `load_json_corrupt_is_backed_up` | corrupt JSON yields defaults **and** a `.corrupt` backup |
 
-## Frontend inventory (vitest, 23 tests)
+## Frontend inventory (vitest, 44 tests)
 
 | File | Verifies |
 |------|----------|
@@ -63,11 +71,18 @@ npm test
 | `i18n.test.ts` | ar/en key parity, translation lookup, no empty strings |
 | `lib/quran.test.ts` | `norm`, `surahMatches`, `stripBasmala`, `mmss` |
 | `NumberField.test.tsx` | renders value, commits on blur, clamps to max, empty → no commit |
-| `components/NowBar.test.tsx` | phase label, current ayah, `MM:SS` clock, preparing counter |
+| `components/NowBar.test.tsx` | phase label, current ayah, `MM:SS` clock, preparing counter, waveform + ayah markers |
 | `components/TabBar.test.tsx` | active tab class, `onChange` payload |
+| `components/Button.test.tsx` | rate-limit, cooldown, pending state, disabled |
+| `components/Waveform.test.tsx` | bar count, played portion, empty input |
+| `components/ConfirmDialog.test.tsx` | title/message, confirm/cancel, Escape |
+| `components/ShortcutsDialog.test.tsx` | lists shortcuts, closes |
+| `hooks/useKeyboardShortcuts.test.tsx` | Space/arrows/`?` mapping, ignores typing, disabled |
+| `e2e/app.e2e.test.tsx` | **headless app E2E** — real `<App/>` + mocked IPC: boot, shortcuts, confirm dialog, mushaf, backup |
 
 Component tests run under **jsdom** (`vitest.config.ts`) with
-`@testing-library/react` + `@testing-library/jest-dom`.
+`@testing-library/react` + `@testing-library/jest-dom`. The headless app E2E
+(`src/e2e/app.e2e.test.tsx`) needs no display/SDK and runs in the same suite.
 
 ## Coverage map
 
@@ -88,10 +103,11 @@ flowchart LR
 ## What is *not* tested
 
 - `player.rs` (audio thread / `CycleSource`) — requires a real audio device.
-- `commands.rs` — thin wrappers over tested logic; would need a Tauri harness.
+- `commands.rs` — thin wrappers over tested logic; covered end-to-end by the
+  headless app E2E (`src/e2e/app.e2e.test.tsx`) and the native `tauri-driver` suite.
 - `quran_data.rs` — data loading (validated indirectly at runtime).
-- End-to-end tests — component tests cover the presentational tree, but there is
-  no full app E2E harness (which would need a built Tauri binary).
+- Native full-stack E2E (`npm run e2e`) — needs a built binary + display; the
+  headless app E2E covers the same wiring without them.
 
 The **timing math**, the **trim/calibration + data-safety** paths, and the
 **pure text helpers + presentational components** — the most

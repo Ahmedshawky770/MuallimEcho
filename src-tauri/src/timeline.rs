@@ -71,11 +71,13 @@ mod tests {
 
     #[test]
     fn percent_mode_floor() {
-        let mut s = Settings::default();
-        s.extra_mode_percent = true;
-        s.extra_percent = 0.3;
-        s.extra_min_floor = 1.0;
-        s.silent_gap_multiplier = 1.0;
+        let s = Settings {
+            extra_mode_percent: true,
+            extra_percent: 0.3,
+            extra_min_floor: 1.0,
+            silent_gap_multiplier: 1.0,
+            ..Default::default()
+        };
         // d=2 -> 0.6, floor 1.0 -> 1.0; silence = 1*2 + 1 = 3
         assert!((silence_duration(2.0, &s) - 3.0).abs() < 1e-9);
         // d=10 -> 3.0; silence = 10 + 3 = 13
@@ -113,9 +115,11 @@ mod tests {
 
     #[test]
     fn multiplier() {
-        let mut s = Settings::default();
-        s.silent_gap_multiplier = 1.5;
-        s.extra_seconds = 2.0;
+        let s = Settings {
+            silent_gap_multiplier: 1.5,
+            extra_seconds: 2.0,
+            ..Default::default()
+        };
         // silence = 1.5*2 + 2 = 5
         assert!((silence_duration(2.0, &s) - 5.0).abs() < 1e-9);
     }

@@ -1,26 +1,43 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 import { t, type Lang } from "./i18n";
 import type {
   AyahText,
   Bookmark,
   ImportDone,
+  ImportReport,
+  LibraryDone,
   Reciter,
+  ScanReport,
   Settings,
   Surah,
   Timing,
   TrimResult,
 } from "./types";
 import { usePlaybackEvents } from "./hooks/usePlaybackEvents";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import NowBar from "./components/NowBar";
 import TabBar, { type Tab } from "./components/TabBar";
 import MushafView from "./components/MushafView";
 import HomeView from "./components/HomeView";
 import TrimCalibration from "./components/TrimCalibration";
 import TimingCalibration from "./components/TimingCalibration";
+import TapMark from "./components/TapMark";
+import BlockedDialog from "./components/BlockedDialog";
+import ConfirmDialog from "./components/ConfirmDialog";
+import ShortcutsDialog from "./components/ShortcutsDialog";
+import Button from "./components/Button";
 import Toast, { type ToastData, type ToastKind } from "./components/Toast";
+
+type ConfirmState = {
+  title: string;
+  message?: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  action: () => void | Promise<void>;
+} | null;
 
 export default function App() {
   const [surahs, setSurahs] = useState<Surah[]>([]);
@@ -60,6 +77,18 @@ export default function App() {
   const [folderPath, setFolderPath] = useState("");
   const [filePaths, setFilePaths] = useState("");
   const [importMsg, setImportMsg] = useState("");
+  const [scanReport, setScanReport] = useState<ScanReport | null>(null);
+  const [needsTiming, setNeedsTiming] = useState<number[]>([]);
+  const [tapMark, setTapMark] = useState<{ reciterId: string; surah: number } | null>(null);
+  const [blockedSurah, setBlockedSurah] = useState<number | null>(null);
+  const [importReport, setImportReport] = useState<ImportReport | null>(null);
+
+  // dialogs / overlays
+  const [confirm, setConfirm] = useState<ConfirmState>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+
+  // waveform for the NowBar (per current ayah)
+  const [waveform, setWaveform] = useState<number[]>([]);
 
   // calibration
   const [calib, setCalib] = useState(false);
@@ -93,6 +122,17 @@ export default function App() {
     );
   };
 
+  // Fired by the backend once a full-library backup/restore finishes.
+  const handleLibraryDone = (r: LibraryDone) => {
+    setDownloadStatus("");
+    notify(r.kind === "export" ? t(lang, "backupDone") : t(lang, "restoreDone"));
+    invoke<Reciter[]>("get_reciters").then(setReciters).catch(() => {});
+    if (reciterId) {
+      invoke<number[]>("get_downloaded_surahs", { reciterId }).then(setDownloaded).catch(() => {});
+    }
+    invoke<number>("storage_size").then(setStorageBytes).catch(() => {});
+  };
+
   const playback = usePlaybackEvents({
     showText,
     lang,
@@ -100,6 +140,8 @@ export default function App() {
     setDownloadStatus,
     onDownloadDone: handleDownloadDone,
     onImportDone: handleImportDone,
+    onLibraryDone: handleLibraryDone,
+    onBlocked: (e) => setBlockedSurah(e.surah),
   });
   const { phase, elapsed, totalMs, prep, current, text, markPreparing, reset } = playback;
 
@@ -124,6 +166,12 @@ export default function App() {
     if (!reciterId) return;
     invoke<number[]>("get_downloaded_surahs", { reciterId })
       .then(setDownloaded)
+      .catch(() => {});
+    invoke<number[]>("needs_timing_surahs", { reciterId })
+      .then(setNeedsTiming)
+      .catch(() => {});
+    invoke<ImportReport>("import_report", { reciterId })
+      .then(setImportReport)
       .catch(() => {});
   }, [reciterId]);
 
@@ -172,11 +220,11 @@ export default function App() {
     }
   };
 
-  const startRange = (s: number, f: number, tt: number) => {
+  const startRange = (s: number, f: number, tt: number, force = false) => {
     setError("");
     setPaused(false);
     markPreparing();
-    return invoke("play_range", { req: { surah: s, from: f, to: tt, range_repeat: rangeRepeat, volume, reciter_id: reciterId } })
+    return invoke("play_range", { req: { surah: s, from: f, to: tt, range_repeat: rangeRepeat, volume, reciter_id: reciterId, force } })
       .catch((e) => setError(String(e)));
   };
 
@@ -187,6 +235,7 @@ export default function App() {
 
   const stopPlayback = () => {
     setPaused(false);
+    setWaveform([]);
     reset();
     return transport("stop");
   };
@@ -293,14 +342,20 @@ export default function App() {
   };
 
   const deleteAudio = () => {
-    if (!window.confirm(t(lang, "deleteConfirm"))) return;
-    return invoke("delete_audio")
-      .then(() => {
-        setStorageBytes(0);
-        setDownloadStatus("");
-        notify(t(lang, "audioDeleted"));
-      })
-      .catch((e) => setError(String(e)));
+    setConfirm({
+      title: t(lang, "deleteAudioTitle"),
+      message: t(lang, "deleteAudioMsg"),
+      confirmLabel: t(lang, "confirmDelete"),
+      danger: true,
+      action: () =>
+        invoke("delete_audio")
+          .then(() => {
+            setStorageBytes(0);
+            setDownloadStatus("");
+            notify(t(lang, "audioDeleted"));
+          })
+          .catch((e) => setError(String(e))),
+    });
   };
 
   const pickFolder = async () => {
@@ -334,6 +389,85 @@ export default function App() {
       notify(t(lang, "timingImported"));
     } catch (e) {
       setError(String(e));
+    }
+  };
+
+  // Full-library backup (export) to a user-chosen .zip.
+  const doBackup = async () => {
+    try {
+      const path = await save({ filters: [{ name: "ZIP", extensions: ["zip"] }] });
+      if (!path) return;
+      setDownloadStatus(t(lang, "backingUp"));
+      await invoke("export_library", { path: String(path) });
+    } catch (e) {
+      setError(String(e));
+      setDownloadStatus("");
+    }
+  };
+
+  // Full-library restore (import) from a user-chosen .zip.
+  const doRestore = async () => {
+    try {
+      const file = await open({
+        directory: false,
+        multiple: false,
+        filters: [{ name: "ZIP", extensions: ["zip"] }],
+      });
+      if (!file) return;
+      setDownloadStatus(t(lang, "restoring"));
+      await invoke("import_library", { path: String(file) });
+    } catch (e) {
+      setError(String(e));
+      setDownloadStatus("");
+    }
+  };
+
+  // Pick a folder and classify its contents (no copy) — Phase 1 detection.
+  const doScanFolder = async () => {
+    try {
+      const dir = await open({ directory: true, multiple: false });
+      if (!dir) return;
+      const report = await invoke<ScanReport>("scan_import_folder", { path: String(dir) });
+      setScanReport(report);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const startTapMark = (s: number) => setTapMark({ reciterId, surah: s });
+  const onTapSaved = () => {
+    setTapMark(null);
+    invoke<number[]>("needs_timing_surahs", { reciterId }).then(setNeedsTiming).catch(() => {});
+  };
+
+  const doExportTimings = async () => {
+    try {
+      const path = await save({ filters: [{ name: "JSON", extensions: ["json"] }] });
+      if (!path) return;
+      const n = await invoke<number>("export_timings", { reciterId, path: String(path) });
+      notify(`${t(lang, "exported")} (${n})`);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  // Pick a `.zip` audio pack (downloaded/transfered offline) and import it.
+  const pickZip = async () => {
+    try {
+      const file = await open({
+        directory: false,
+        multiple: false,
+        filters: [{ name: "ZIP", extensions: ["zip"] }],
+      });
+      if (!file) return;
+      const path = String(file);
+      const name =
+        reciterName.trim() || path.split(/[\\/]/).pop()?.replace(/\.zip$/i, "") || "reciter";
+      setImportMsg(`${t(lang, "import")}…`);
+      await invoke("add_reciter_archive", { name, path });
+    } catch (e) {
+      setError(String(e));
+      setImportMsg("");
     }
   };
 
@@ -373,16 +507,22 @@ export default function App() {
     if (!reciterId) return;
     const rec = reciters.find((r) => r.id === reciterId);
     if (rec?.builtin || rec?.preset) return;
-    if (!window.confirm(`${t(lang, "deleteReciter")}؟`)) return;
-    return invoke("delete_reciter", { reciterId })
-      .then(() =>
-        invoke<Reciter[]>("get_reciters").then((list) => {
-          setReciters(list);
-          setReciterId(list[0]?.id ?? "");
-        }),
-      )
-      .then(() => notify(t(lang, "reciterDeleted")))
-      .catch((e) => setError(String(e)));
+    setConfirm({
+      title: t(lang, "deleteReciterTitle"),
+      message: t(lang, "deleteReciterMsg"),
+      confirmLabel: t(lang, "confirmDelete"),
+      danger: true,
+      action: () =>
+        invoke("delete_reciter", { reciterId })
+          .then(() =>
+            invoke<Reciter[]>("get_reciters").then((list) => {
+              setReciters(list);
+              setReciterId(list[0]?.id ?? "");
+            }),
+          )
+          .then(() => notify(t(lang, "reciterDeleted")))
+          .catch((e) => setError(String(e))),
+    });
   };
 
   const addBookmark = () => {
@@ -397,13 +537,19 @@ export default function App() {
   };
 
   const clearBookmarks = () => {
-    if (!window.confirm(`${t(lang, "deleteBookmarks")}؟`)) return;
-    return invoke("delete_bookmarks")
-      .then(() => {
-        setBookmarks([]);
-        notify(t(lang, "bookmarksCleared"));
-      })
-      .catch((e) => setError(String(e)));
+    setConfirm({
+      title: t(lang, "clearBookmarksTitle"),
+      message: t(lang, "clearBookmarksMsg"),
+      confirmLabel: t(lang, "confirmDelete"),
+      danger: true,
+      action: () =>
+        invoke("delete_bookmarks")
+          .then(() => {
+            setBookmarks([]);
+            notify(t(lang, "bookmarksCleared"));
+          })
+          .catch((e) => setError(String(e))),
+    });
   };
 
   const removeBookmark = (i: number) => {
@@ -412,6 +558,66 @@ export default function App() {
       .then(() => notify(t(lang, "bookmarkRemoved")))
       .catch((e) => setError(String(e)));
   };
+
+  // Space toggles play/pause/resume; arrows move between ayahs.
+  const togglePlayPause = () => {
+    if (isPlaying) return transport("pause");
+    if (paused) return transport("resume");
+    return play();
+  };
+
+  // Global keyboard shortcuts (disabled while any dialog/overlay is open, and
+  // while the dedicated tap-to-mark screen owns the keyboard).
+  useKeyboardShortcuts({
+    onToggle: togglePlayPause,
+    onNext: nextAyah,
+    onPrev: prevAyah,
+    onHelp: () => setShowShortcuts((v) => !v),
+    enabled:
+      !confirm &&
+      !showShortcuts &&
+      blockedSurah === null &&
+      !tapMark &&
+      !calib &&
+      !timingCalib,
+  });
+
+  // Load the waveform for the current ayah (shared by the listen/repeat phases).
+  const currentSurah = current?.surah;
+  const currentAyah = current?.ayah;
+  useEffect(() => {
+    if (!currentSurah || !currentAyah) return;
+    let cancelled = false;
+    invoke<number[]>("waveform", {
+      reciterId,
+      surah: currentSurah,
+      ayah: currentAyah,
+      bars: 64,
+    })
+      .then((w) => {
+        if (!cancelled) setWaveform(w);
+      })
+      .catch(() => {
+        if (!cancelled) setWaveform([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSurah, currentAyah, reciterId]);
+
+  if (tapMark) {
+    const info = surahs.find((s) => s.number === tapMark.surah);
+    return (
+      <TapMark
+        lang={lang}
+        reciterId={tapMark.reciterId}
+        surah={tapMark.surah}
+        ayahCount={info?.ayah_count ?? 1}
+        onSaved={onTapSaved}
+        onBack={() => setTapMark(null)}
+      />
+    );
+  }
 
   if (timingCalib) {
     return (
@@ -456,7 +662,12 @@ export default function App() {
 
   return (
     <div className="app">
-      <header><h1>{t(lang, "title")}</h1></header>
+      <header>
+        <div className="header-row">
+          <h1>{t(lang, "title")}</h1>
+          <Button variant="ghost" icon ariaLabel={t(lang, "help")} onClick={() => setShowShortcuts(true)}>?</Button>
+        </div>
+      </header>
       {error && <div className="error">{error}</div>}
 
       <main className="content">
@@ -515,7 +726,14 @@ export default function App() {
             onReciterName={setReciterName}
             onPickFolder={pickFolder}
             folderPath={folderPath}
+            onPickZip={pickZip}
             onAddReciter={doAddReciter}
+            onScanFolder={doScanFolder}
+            scanReport={scanReport}
+            needsTiming={needsTiming}
+            onStartTapMark={startTapMark}
+            importReport={importReport}
+            onExportTimings={doExportTimings}
             onPickFiles={pickFiles}
             filePaths={filePaths}
             onImportSurahs={doImportSurahs}
@@ -527,6 +745,8 @@ export default function App() {
             onRefreshStorage={refreshStorage}
             onDeleteAudio={deleteAudio}
             storageBytes={storageBytes}
+            onBackup={() => void doBackup()}
+            onRestore={() => void doRestore()}
             bookmarks={bookmarks}
             current={current}
             note={note}
@@ -549,6 +769,8 @@ export default function App() {
         totalMs={totalMs}
         isPlaying={isPlaying}
         paused={paused}
+        waveform={waveform}
+        range={{ from, to }}
         onPrev={prevAyah}
         onPlay={play}
         onPause={() => transport("pause")}
@@ -558,6 +780,38 @@ export default function App() {
       {showText && text && <div className="nowtext">{text}</div>}
 
       <TabBar lang={lang} tab={tab} onChange={setTab} />
+      {blockedSurah !== null && (
+        <BlockedDialog
+          lang={lang}
+          surah={blockedSurah}
+          onMark={() => {
+            startTapMark(blockedSurah);
+            setBlockedSurah(null);
+          }}
+          onForce={() => {
+            const count = surahs.find((s) => s.number === blockedSurah)?.ayah_count ?? 1;
+            startRange(blockedSurah, 1, count, true);
+            setBlockedSurah(null);
+          }}
+          onCancel={() => setBlockedSurah(null)}
+        />
+      )}
+      {confirm && (
+        <ConfirmDialog
+          lang={lang}
+          title={confirm.title}
+          message={confirm.message}
+          confirmLabel={confirm.confirmLabel}
+          danger={confirm.danger}
+          onConfirm={async () => {
+            const c = confirm;
+            setConfirm(null);
+            if (c) await c.action();
+          }}
+          onCancel={() => setConfirm(null)}
+        />
+      )}
+      {showShortcuts && <ShortcutsDialog lang={lang} onClose={() => setShowShortcuts(false)} />}
       <Toast toast={toast} onClose={() => setToast(null)} />
     </div>
   );
